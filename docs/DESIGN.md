@@ -1,0 +1,59 @@
+# Design
+
+armATR is written from the ground up. The emulators and documents in `REFERENCES.md` are what its
+behaviour is checked against; none of their code is copied.
+
+## Layout
+
+```
+src/atr.h          what a console gives a frontend (struct AtrCore): create, run a frame, picture,
+                   sound, save states, memory
+src/atr.c          which console takes a file
+src/cpu/           the 6502 (m6502.inc), included by each console with its own bus
+src/common/        what consoles share: the sound resampler (blip), and chips more than one console
+                   has (TIA sound, RIOT, POKEY) once a second console needs them
+src/a26/           Atari 2600: 6507, TIA, RIOT, cartridge boards
+src/a52/           Atari 5200: Sally, ANTIC, GTIA, POKEY
+src/a78/           Atari 7800: Sally, MARIA, TIA sound, RIOT, cartridge boards and their sound chips
+src/lynx/          Atari Lynx: 65SC02, Mikey, Suzy, cartridge, EEPROM
+tools/atrrun.c     the headless runner: frame and sound hashes, pictures, scripted input
+tests/             the CPU against SingleStepTests, and each console's test ROM lists
+libretro/          the libretro core (after the consoles), then the Armulators app
+```
+
+A console is one `struct` holding the whole machine, with no globals, so save states are the
+struct itself (pointers into it written as offsets, as armNES does) and two consoles can run in
+one process (netplay, run-ahead).
+
+## Timing
+
+Every console runs its CPU one bus cycle at a time: the 6502 core calls the console's read or
+write for each cycle, and that call first brings the rest of the machine up to the cycle.
+
+| Console | Master clock | CPU cycle | Video |
+|---|---|---|---|
+| 2600 | 3.579545 MHz colour clock | 3 clocks | TIA stepped every colour clock, 228 a line |
+| 5200 | 1.789772 MHz machine cycle (2 colour clocks) | 1 cycle, stolen by ANTIC's DMA | ANTIC and GTIA per colour clock, 114 cycles a line |
+| 7800 | 7.159090 MHz | 4 clocks (6 for TIA and RIOT) | MARIA: DMA per line stealing its measured cycles, 454 clocks a line |
+| Lynx | 16 MHz | 5 to 6 ticks by access kind, as measured (lynx-tests) | Mikey's timers drive the line and frame; Suzy's sprite engine holds the bus for its measured time |
+
+RDY (2600 WSYNC), HALT (Sally) and Suzy's bus requests are the bus's business: its read or write
+runs the clocks the CPU is held for before the access happens, so the CPU core has no notion of
+being stopped.
+
+## The reference for each console
+
+| Console | Behaves as | Second opinion | Documents |
+|---|---|---|---|
+| 2600 | Stella | Gopher2600 | TIA_HW_Notes (Towers), the TIA schematics, Stella Programmer's Guide |
+| 5200 | Altirra | atari800 | Altirra Hardware Reference Manual |
+| 7800 | A7800 | JS7800, Test7800 | 7800.8bitdev.org: Software Guide, A78 header, Common Emulator Development Issues |
+| Lynx | Gearlynx | Felix, Holani | the Epyx hardware documents (handy-docs), lynx-tests' measured-timing guides |
+
+## Checks
+
+- `sst`: every opcode of the NMOS 6502 and of three 65C02s, cycle by cycle (SingleStepTests).
+- Self-checking test ROMs where they exist: lynx-tests (Lynx), Acid5200 (5200).
+- Frame and sound hashes of games and test ROMs pinned once they match the reference emulator
+  (`tests/<console>/`), run by `tools/check.sh`.
+- `atrrun --state-check`: a state saved and loaded every frame changes nothing.

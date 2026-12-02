@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.13)
+project(armATR C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_EXTENSIONS ON)
+if(NOT CMAKE_BUILD_TYPE)
+	set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+
+# The emulator: what the consoles share, then each console from its own folder. A console's
+# sources are every .c file in its folder, so adding a file there needs no change here.
+file(GLOB A26_SOURCES CONFIGURE_DEPENDS src/a26/*.c)
+file(GLOB A52_SOURCES CONFIGURE_DEPENDS src/a52/*.c)
+file(GLOB A78_SOURCES CONFIGURE_DEPENDS src/a78/*.c)
+file(GLOB LYNX_SOURCES CONFIGURE_DEPENDS src/lynx/*.c)
+file(GLOB COMMON_SOURCES CONFIGURE_DEPENDS src/common/*.c)
+add_library(armatr STATIC src/atr.c ${COMMON_SOURCES} ${A26_SOURCES} ${A52_SOURCES} ${A78_SOURCES} ${LYNX_SOURCES})
+target_include_directories(armatr PUBLIC src)
+target_link_libraries(armatr PUBLIC m)
+target_compile_options(armatr PRIVATE -O3)
+
+# atrrun, the headless runner the checks use
+add_executable(atrrun tools/atrrun.c)
+target_link_libraries(atrrun armatr)
+
+# The 6502 alone against Tom Harte's SingleStepTests (tests/README.md says where they come from)
+add_executable(sst tests/sst.c)
+target_include_directories(sst PRIVATE src)
+target_compile_options(sst PRIVATE -Wno-unused-function)
