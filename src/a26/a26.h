@@ -115,6 +115,18 @@ struct A26Cart {
 	uint16_t arLastAddress;
 	bool arWriteEnable, arPower;
 	uint8_t arLoad;
+	// DPC+ (Harmony): its 8K of RAM (the driver's, then 4K of display data and the frequency
+	// table), the fractional fetchers, the random numbers, the three music voices, CALLFUNCTION's
+	// parameters and fast fetch
+	uint8_t dpcpRam[8192];
+	uint32_t dpcpFrac[8];
+	uint8_t dpcpFracInc[8];
+	uint32_t dpcpRandom;
+	uint32_t dpcpMusic[3], dpcpNote[3];
+	uint8_t dpcpWave[3];
+	uint8_t dpcpParam[8], dpcpParamCount;
+	bool dpcpFastFetch, dpcpLdaImmediate;
+	uint32_t dpcpCycles, dpcpOsc;
 };
 
 struct A26 {

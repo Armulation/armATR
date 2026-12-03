@@ -13,10 +13,10 @@ was checked and how.
 | Part | State |
 |---|---|
 | 6502 (NMOS with undocumented opcodes, 65C02s) | Passes SingleStepTests in full, cycle by cycle |
-| Atari 2600 | 941 of 942 files run (two are sound demos with a black screen, as in Stella). Against Stella at frame 400: 486 identical, 791 within 1%; the rest mostly differ in game state. Controllers are told from the game's code and Stella's per-game facts. Not working: Punch Out demake (DPC+, needs an ARM core). |
-| Atari 7800 | All games run, including SOUPER (Rikki & Vikki) and the XM homebrew. Not working: Pole Position II (beta), Rampart (proto, waits on an input it never gets), the two diagnostic carts and the development card. No BIOS, High Score Cart or YM2151 yet. Not compared with a reference emulator. |
+| Atari 2600 | All 942 files run (two are sound demos with a black screen, as in Stella). Against Stella at frame 400: 486 identical, 791 within 1%; the rest mostly differ in game state. Controllers are told from the game's code and Stella's per-game facts. DPC+ boards run their ARM code on a Thumb interpreter (Punch Out demake: identical to Stella). |
+| Atari 7800 | All games run, including SOUPER (Rikki & Vikki) and the XM homebrew. Rampart (proto) waits on its attract screen until the stick moves. Not working: Pole Position II (beta), whose own copy of the BIOS's cartridge check rejects its `$FFF8` byte, so it restarts forever (real hardware would too); the two diagnostic carts and the development card. The BIOS itself is not run (games start as it leaves them); no High Score Cart or YM2151 yet. Not compared with a reference emulator. |
 | Atari 5200 | All 181 games run with the BIOS, Bounty Bob Strikes Back included. A scan line is drawn whole, so mid-line register changes are not shown. Not compared with a reference emulator. |
-| Atari Lynx | Against Gearlynx at frame 1500 of 737 cartridges: 382 identical, 468 within 1%; the rest mostly differ in game state. Sideways games are turned; the UART loops back as on a lone Lynx (no link to a second one). Not working: Grime 6502 and MultiPong 1k (BLL demos), and the cut-short .lnx of Rapid Racer (its .lyx works). |
+| Atari Lynx | Against Gearlynx at frame 1500 of 737 cartridges: 382 identical, 468 within 1%; the rest mostly differ in game state. Sideways games are turned; the UART loops back as on a lone Lynx (no link to a second one). BLL programs start with the hardware as the boot ROM leaves it. Not working: the cut-short .lnx of Rapid Racer, which Gearlynx can't start either (its .lyx works). |
 
 ## The libretro core
 
@@ -25,8 +25,7 @@ was checked and how.
 the game's folder (a name with `2600`, `5200`, `7800` or `lynx` in it), then by the file: its
 header, its extension, and for a bare `.bin` the 7800 cartridge signature (anything else is a 2600
 game). Games inside `.zip` files are unpacked by the frontend. The system folder holds the BIOS
-files: `5200.rom` (needed), `7800 BIOS (U).rom` / `7800 BIOS (E).rom` and `lynxboot.img` (used when
-there, unless the "Use the BIOS" option is off).
+files: `5200.rom` and `lynxboot.img` (both needed; Lynx `.bll` programs run without it).
 
 | | 2600 | 5200 | 7800 | Lynx |
 |---|---|---|---|---|

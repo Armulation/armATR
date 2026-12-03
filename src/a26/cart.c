@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "a26.h"
 #include "common/md5.h"
+#include "common/thumb.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // 2600 cartridges: the console gives them 4K at $1000, and anything larger has a board that
@@ -13,12 +15,12 @@
 
 enum {
 	B_2K, B_4K, B_F8, B_F6, B_F4, B_FA, B_FA2, B_E0, B_E7, B_FE, B_3F, B_3E, B_UA, B_0840, B_CV, B_F0, B_EF, B_DF,
-	B_BF, B_DPC, B_AR, B_32IN1, B_SB, B_X07, B_COUNT
+	B_BF, B_DPC, B_AR, B_32IN1, B_SB, B_X07, B_DPCP, B_COUNT
 };
 
 static const char* const names[B_COUNT] = {
 	"2K", "4K", "F8", "F6", "F4", "FA", "FA2", "E0", "E7", "FE", "3F", "3E", "UA", "0840", "CV", "F0", "EF", "DF",
-	"BF", "DPC", "AR", "32-in-1", "SB", "X07"
+	"BF", "DPC", "AR", "32-in-1", "SB", "X07", "DPC+"
 };
 
 const char* a26CartName(const struct A26* a) {
@@ -99,6 +101,10 @@ static bool isSB(const uint8_t* rom, size_t size) {
 }
 
 static int detect(const uint8_t* rom, size_t size) {
+	// DPC+'s ARM driver names itself twice in its first 3K
+	if (size == 32768 && HAS(rom, 3072, 'D', 'P', 'C', '+') >= 2) {
+		return B_DPCP;
+	}
 	if (size % 8448 == 0 || size == 6144) {
 		return B_AR;
 	}
@@ -286,6 +292,25 @@ void a26CartReset(struct A26* a) {
 		break;
 	}
 	}
+	if (c->scheme == B_DPCP) {
+		// Six 4K banks after the 3K driver, starting in the last. The display data and frequency
+		// table that follow them are copied into RAM, where the game changes them.
+		for (int i = 0; i < 4; i++) {
+			c->slice[i] = 3072 + 5 * 4096 + i * 1024;
+		}
+		c->bank = 5;
+		memset(c->dpcpRam, 0, sizeof(c->dpcpRam));
+		memcpy(c->dpcpRam + 3072, c->rom + 3072 + 24576, 5120);
+		memset(c->dpcpFrac, 0, sizeof(c->dpcpFrac));
+		memset(c->dpcpFracInc, 0, sizeof(c->dpcpFracInc));
+		memset(c->dpcpMusic, 0, sizeof(c->dpcpMusic));
+		memset(c->dpcpNote, 0, sizeof(c->dpcpNote));
+		memset(c->dpcpWave, 0, sizeof(c->dpcpWave));
+		c->dpcpRandom = 0x2B435044;
+		c->dpcpParamCount = 0;
+		c->dpcpFastFetch = c->dpcpLdaImmediate = false;
+		c->dpcpCycles = c->dpcpOsc = 0;
+	}
 	c->dpcRandom = 1;
 	c->dpcClock = 0;
 	memset(c->dpcTop, 0, sizeof(c->dpcTop));
@@ -448,6 +473,191 @@ static void dpcWrite(struct A26Cart* c, uint16_t a, uint8_t value) {
 		break;
 	case 6:
 		c->dpcRandom = 1;
+		break;
+	}
+}
+
+// --- DPC+: data fetchers over 4K of display RAM, after Stella's CartDPCPlus
+
+static void dpcpBank(struct A26Cart* c, unsigned bank) {
+	c->bank = bank;
+	for (int i = 0; i < 4; i++) {
+		c->slice[i] = 3072 + bank * 4096 + i * 1024;
+	}
+}
+
+// The music voices step at the board's 20 kHz, counted from the 6507's cycles since last time
+static void dpcpMusicCatchUp(struct A26Cart* c) {
+	uint64_t osc = (uint64_t) c->dpcpCycles * 20000 + c->dpcpOsc;
+	uint32_t clocks = (uint32_t) (osc / 1193192);
+	c->dpcpOsc = (uint32_t) (osc % 1193192);
+	c->dpcpCycles = 0;
+	for (int i = 0; i < 3; i++) {
+		c->dpcpMusic[i] += c->dpcpNote[i] * clocks;
+	}
+}
+
+static uint8_t dpcpRead(struct A26Cart* c, uint16_t at) {
+	uint8_t* display = c->dpcpRam + 3072;
+	int i = at & 7;
+	uint8_t flag = (uint8_t) (c->dpcTop[i] - (c->dpcCounter[i] & 0xFF)) > (uint8_t) (c->dpcTop[i] - c->dpcBottom[i])
+		? 0xFF : 0;
+	uint8_t v = 0;
+	switch (at >> 3 & 7) {
+	case 0:
+		switch (i) {
+		case 0:
+			// The 32-bit LFSR forward
+			c->dpcpRandom = (c->dpcpRandom & 1u << 10 ? 0x10ADAB1Eu : 0) ^ (c->dpcpRandom >> 11 | c->dpcpRandom << 21);
+			return (uint8_t) c->dpcpRandom;
+		case 1: {
+			// And back
+			uint32_t r = c->dpcpRandom;
+			c->dpcpRandom = r & 1u << 31 ? (0x10ADAB1Eu ^ r) << 11 | (0x10ADAB1Eu ^ r) >> 21 : r << 11 | r >> 21;
+			return (uint8_t) c->dpcpRandom;
+		}
+		case 2:
+		case 3:
+		case 4:
+			return (uint8_t) (c->dpcpRandom >> ((i - 1) * 8));
+		case 5:
+			// The three voices' waveforms summed at their positions
+			dpcpMusicCatchUp(c);
+			for (int k = 0; k < 3; k++) {
+				v += display[((c->dpcpWave[k] << 5) + (c->dpcpMusic[k] >> 27)) & 0xFFF];
+			}
+			return v;
+		}
+		return 0;
+	case 1:
+		v = display[c->dpcCounter[i]];
+		c->dpcCounter[i] = (c->dpcCounter[i] + 1) & 0xFFF;
+		return v;
+	case 2:
+		v = display[c->dpcCounter[i]] & flag;
+		c->dpcCounter[i] = (c->dpcCounter[i] + 1) & 0xFFF;
+		return v;
+	case 3:
+		v = display[(c->dpcpFrac[i] >> 8) & 0xFFF];
+		c->dpcpFrac[i] = (c->dpcpFrac[i] + c->dpcpFracInc[i]) & 0xFFFFF;
+		return v;
+	case 4:
+		return i < 4 ? flag : 0;
+	}
+	return 0;
+}
+
+// CALLFUNCTION: two copies done by the driver, or the game's own ARM code
+static void dpcpCall(struct A26Cart* c, uint8_t function) {
+	uint8_t* display = c->dpcpRam + 3072;
+
+	uint16_t from = c->dpcpParam[1] << 8 | c->dpcpParam[0];
+	uint16_t to = c->dpcCounter[c->dpcpParam[2] & 7];
+	switch (function) {
+	case 0:
+		c->dpcpParamCount = 0;
+		break;
+	case 1:
+		// From anywhere after the driver, the display data's first copy included
+		for (unsigned k = 0; k < c->dpcpParam[3] && from + k < c->size - 3072 && to + k < 4096; k++) {
+			display[to + k] = c->rom[3072 + from + k];
+		}
+		c->dpcpParamCount = 0;
+		break;
+	case 2:
+		for (unsigned k = 0; k < c->dpcpParam[3] && to + k < 4096; k++) {
+			display[to + k] = c->dpcpParam[0];
+		}
+		c->dpcpParamCount = 0;
+		break;
+	case 254:
+	case 255: {
+		// The game's C, at $C08 with its stack at the top of RAM, back to the driver at $C00
+		struct Thumb t = { .rom = c->rom, .romSize = c->size, .ram = c->dpcpRam, .ramSize = sizeof(c->dpcpRam) };
+		if (!thumbCall(&t, 0xC08, 0xC00, 0x40001FFC, 2000000) && getenv("ATR_DEBUG")) {
+			fprintf(stderr, "DPC+ ARM: %s at %08X\n", t.fault ? t.fault : "?", t.faultAddress);
+		}
+		break;
+	}
+	}
+}
+
+static void dpcpWrite(struct A26Cart* c, uint16_t at, uint8_t value) {
+	uint8_t* display = c->dpcpRam + 3072;
+
+	int i = at & 7;
+	switch ((at - 0x28) >> 3 & 15) {
+	case 0:
+		// The jitter drivers clear the fraction here
+		c->dpcpFrac[i] = (c->dpcpFrac[i] & 0x0F00FF) | (uint32_t) value << 8;
+		break;
+	case 1:
+		c->dpcpFrac[i] = (uint32_t) (value & 0x0F) << 16 | (c->dpcpFrac[i] & 0xFFFF);
+		break;
+	case 2:
+		c->dpcpFracInc[i] = value;
+		c->dpcpFrac[i] &= 0x0FFF00;
+		break;
+	case 3:
+		c->dpcTop[i] = value;
+		break;
+	case 4:
+		c->dpcBottom[i] = value;
+		break;
+	case 5:
+		c->dpcCounter[i] = (c->dpcCounter[i] & 0xF00) | value;
+		break;
+	case 6:
+		switch (i) {
+		case 0:
+			c->dpcpFastFetch = !value;
+			break;
+		case 1:
+			if (c->dpcpParamCount < 8) {
+				c->dpcpParam[c->dpcpParamCount++] = value;
+			}
+			break;
+		case 2:
+			dpcpCall(c, value);
+			break;
+		case 5:
+		case 6:
+		case 7:
+			c->dpcpWave[i - 5] = value & 0x7F;
+			break;
+		}
+		break;
+	case 7:
+		c->dpcCounter[i] = (c->dpcCounter[i] - 1) & 0xFFF;
+		display[c->dpcCounter[i]] = value;
+		break;
+	case 8:
+		c->dpcCounter[i] = (uint16_t) ((value & 0x0F) << 8) | (c->dpcCounter[i] & 0xFF);
+		break;
+	case 9:
+		switch (i) {
+		case 0:
+			c->dpcpRandom = 0x2B435044;
+			break;
+		case 1:
+		case 2:
+		case 3:
+		case 4: {
+			int shift = (i - 1) * 8;
+			c->dpcpRandom = (c->dpcpRandom & ~(0xFFu << shift)) | (uint32_t) value << shift;
+			break;
+		}
+		default: {
+			const uint8_t* f = c->dpcpRam + 7168 + value * 4;
+			dpcpMusicCatchUp(c);
+			c->dpcpNote[i - 5] = f[0] | f[1] << 8 | f[2] << 16 | (uint32_t) f[3] << 24;
+			break;
+		}
+		}
+		break;
+	case 10:
+		display[c->dpcCounter[i]] = value;
+		c->dpcCounter[i] = (c->dpcCounter[i] + 1) & 0xFFF;
 		break;
 	}
 }
@@ -632,6 +842,22 @@ uint8_t a26CartRead(struct A26* a, uint16_t address, bool* driven) {
 		}
 		return memory[at & 0x7FF];
 	}
+	if (c->scheme == B_DPCP) {
+		uint8_t byte = c->rom[(c->slice[at >> 10] + (at & 0x3FF)) % c->size];
+		// Fast fetch: the operand of an LDA # that names a register is that register's value
+		if (c->dpcpFastFetch && c->dpcpLdaImmediate && byte < 0x28) {
+			at = byte;
+		}
+		c->dpcpLdaImmediate = false;
+		if (at < 0x28) {
+			return dpcpRead(c, at);
+		}
+		if (at >= 0xFF6 && at <= 0xFFB) {
+			dpcpBank(c, at - 0xFF6);
+		}
+		c->dpcpLdaImmediate = c->dpcpFastFetch && byte == 0xA9;
+		return byte;
+	}
 	hotspot(c, address);
 	if (c->superchip) {
 		if (at < 0x80) {
@@ -706,6 +932,14 @@ void a26CartWrite(struct A26* a, uint16_t address, uint8_t value) {
 	if (c->scheme == B_AR) {
 		bool driven;
 		a26CartRead(a, address, &driven);
+		return;
+	}
+	if (c->scheme == B_DPCP) {
+		if (at >= 0x28 && at < 0x80) {
+			dpcpWrite(c, at, value);
+		} else if (at >= 0xFF6 && at <= 0xFFB) {
+			dpcpBank(c, at - 0xFF6);
+		}
 		return;
 	}
 	hotspot(c, address);
@@ -806,6 +1040,9 @@ void a26CartWatch(struct A26* a, uint16_t address, uint8_t value) {
 		break;
 	case B_DPC:
 		dpcClock(c);
+		break;
+	case B_DPCP:
+		c->dpcpCycles++;
 		break;
 	case B_AR:
 		// Address changes are what the write delay counts (the cartridge's own are counted as

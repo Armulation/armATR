@@ -50,7 +50,7 @@ static unsigned portDevice[2] = { RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD };
 static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armatr_region", "Region", NULL, "The TV standard. Auto goes by the file's name and header, and on the 2600 by how many lines the game draws.",
 		NULL, NULL, { { "auto", "Auto" }, { "ntsc", "NTSC" }, { "pal", "PAL" }, { "secam", "SECAM (2600)" }, { NULL, NULL } }, "auto" },
-	{ "armatr_bios", "Use the BIOS", NULL, "Start 7800 and Lynx games through the console's own boot ROM from the system folder (7800 BIOS (U).rom, 7800 BIOS (E).rom, lynxboot.img) when it is there. The 5200 always needs 5200.rom.",
+	{ "armatr_bios", "Use the Lynx boot ROM", NULL, "Start Lynx cartridges through lynxboot.img from the system folder (needed for .lnx and .lyx games; .bll and .o programs run without it). The 5200 always needs 5200.rom; the 7800 starts its games as its BIOS would leave them, without one.",
 		NULL, NULL, { { "enabled", NULL }, { "disabled", NULL }, { NULL, NULL } }, "enabled" },
 	{ "armatr_a26_left", "2600 left controller (restart)", NULL, "What is plugged into the 2600's left port. Auto goes by the game.",
 		NULL, NULL, { { "auto", "Auto" }, { "joystick", "Joystick" }, { "paddles", "Paddles" }, { "keypad", "Keypad" }, { "driving", "Driving controller" }, { "genesis", "Genesis pad" }, { NULL, NULL } }, "auto" },
@@ -273,11 +273,6 @@ static void loadBios(enum AtrRegion region) {
 	const char* names[3] = { NULL, NULL, NULL };
 	if (core->system == ATR_5200) {
 		names[0] = "5200.rom";
-	} else if (core->system == ATR_7800 && !optionIs(environ_cb, "armatr_bios", "disabled")) {
-		bool pal = region == ATR_REGION_PAL || (region == ATR_REGION_AUTO && (pathHas(gameName, "(europe")
-			|| pathHas(gameName, "(pal") || pathHas(gameName, "(france") || pathHas(gameName, "(germany")));
-		names[0] = pal ? "7800 BIOS (E).rom" : "7800 BIOS (U).rom";
-		names[1] = pal ? "7800 BIOS (U).rom" : NULL;
 	} else if (core->system == ATR_LYNX && !optionIs(environ_cb, "armatr_bios", "disabled")) {
 		names[0] = "lynxboot.img";
 	}

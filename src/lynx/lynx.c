@@ -1207,11 +1207,19 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 		}
 		l->cpu.pc = load;
 		l->cpu.p = 0x34;
-		l->mapctl = 0;
-		l->timer[0].backup = 158;
-		l->timer[0].control = 0x18;
-		l->timer[2].backup = 104;
-		l->timer[2].control = 0x1F;
+		// What the boot ROM sets before it loads: 60 Hz lines and frames, the display on in
+		// colour, the serial rate, a black palette, and RAM under the ROM and vectors
+		static const uint8_t boot[][2] = {
+			{ 0x00, 158 }, { 0x01, 0x18 }, { 0x08, 104 }, { 0x09, 0x1F }, { 0x92, 0x09 }, { 0x93, 0x29 },
+		};
+		for (size_t i = 0; i < sizeof(boot) / sizeof(boot[0]); i++) {
+			mikeyWrite(l, boot[i][0], boot[i][1]);
+		}
+		for (uint8_t at = 0xA0; at < 0xC0; at++) {
+			mikeyWrite(l, at, 0);
+		}
+		l->mapctl = 0x0C;
+		l->pageMode = true;
 		l->noBoot = true;
 		return l;
 	}
