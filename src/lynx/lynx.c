@@ -39,9 +39,15 @@ struct Lynx {
 	uint8_t boot[0x200];
 	uint8_t mapctl;
 	uint64_t ticks;
+	bool streamOpen, pageMode;
 	// Mikey
 	struct Timer timer[12];
 	uint8_t irqs, dispctl, iodir, iodat, sysctl, serctl;
+	// The UART (ComLynx): a byte being sent and one waiting, and the one received. The ComLynx
+	// wire is shared, so a Lynx receives everything it sends.
+	uint8_t txData, txNext, rxData;
+	uint8_t txBits;
+	bool txWaiting, rxReady, overrun;
 	uint16_t dispadr, lineAddress;
 	uint8_t green[16], bluered[16];
 	uint8_t atten[4], mpan, mstereo;
@@ -178,6 +184,22 @@ static void timerUnderflow(struct Lynx* l, int i) {
 		if ((t->control & 0x80) && i != 4) {
 			l->irqs |= 1 << i;
 		}
+		if (i == 4 && l->txBits) {
+			// Timer 4 is the baud clock: a byte is eleven bits on the wire (start, eight, parity,
+			// stop), and timer 4 runs out once a bit
+			if (--l->txBits == 0) {
+				if (l->rxReady) {
+					l->overrun = true;
+				}
+				l->rxData = l->txData;
+				l->rxReady = true;
+				if (l->txWaiting) {
+					l->txData = l->txNext;
+					l->txWaiting = false;
+					l->txBits = 11;
+				}
+			}
+		}
 		if (i == 0) {
 			scanLine(l);
 		} else if (i == 2) {
@@ -223,7 +245,8 @@ static void timers(struct Lynx* l) {
 			timerClock(l, i);
 		}
 	}
-	l->cpu.irq = l->irqs;
+	bool serial = ((l->serctl & 0x80) && !l->txWaiting) || ((l->serctl & 0x40) && l->rxReady);
+	l->cpu.irq = l->irqs | (serial ? 0x10 : 0);
 }
 
 // --- Suzy
@@ -249,16 +272,17 @@ static inline uint8_t suzyRam(struct Lynx* l, uint16_t address) {
 	return l->ram[address];
 }
 
-// A sprite's data line, read a few bits at a time
+// A sprite's data line, read a few bits at a time. The shifter refuses a read that would take
+// its very last bit, so the line's final bit is never used.
 struct Bits {
-	uint16_t address;
+	uint16_t address, end;
 	uint32_t shift;
 	int have, left;
 };
 
-static unsigned bits(struct Lynx* l, struct Bits* b, int count) {
-	if (b->left < count) {
-		return 0;
+static bool bits(struct Lynx* l, struct Bits* b, int count, unsigned* value) {
+	if (count >= b->left) {
+		return false;
 	}
 	b->left -= count;
 	while (b->have < count) {
@@ -266,74 +290,129 @@ static unsigned bits(struct Lynx* l, struct Bits* b, int count) {
 		b->have += 8;
 	}
 	b->have -= count;
-	return b->shift >> b->have & ((1u << count) - 1);
+	*value = b->shift >> b->have & ((1u << count) - 1);
+	return true;
 }
 
 struct Sprite {
-	int type, bpp, collision;
-	bool collide, literal, everOn;
-	uint8_t hit;
+	int type;
+	uint8_t collision, hit;
+	bool collide, everOn;
 };
 
+// One pixel of a sprite: what is drawn and what collides depends on the sprite's type and pen
 static void pixel(struct Lynx* l, struct Sprite* s, int x, int y, uint8_t pen) {
-	if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) {
+	if ((unsigned) x >= WIDTH || (unsigned) y >= HEIGHT) {
 		return;
 	}
-	// Which pens draw, and which are seen by collisions, by the kind of sprite
-	bool draw, hits;
+	s->everOn = true;
+	bool transparent, quiet;
 	switch (s->type) {
 	case 0:
-		draw = true;
-		hits = pen != 0x0E;
-		break;
 	case 1:
-		draw = true;
-		hits = false;
+		// Background: drawn everywhere, never collides (type 0 still marks the buffer)
+		transparent = false;
+		quiet = true;
 		break;
 	case 2:
-		draw = pen != 0 && pen != 0x0E && pen != 0x0F;
-		hits = pen != 0 && pen != 0x0E;
+		transparent = pen == 0 || pen == 15;
+		quiet = pen == 0 || pen == 14;
 		break;
 	case 3:
-		draw = pen != 0 && pen != 0x0F;
-		hits = pen != 0;
+		transparent = pen == 0 || pen == 15;
+		quiet = pen == 0;
 		break;
 	case 5:
-		draw = pen != 0;
-		hits = false;
+		transparent = pen == 0;
+		quiet = true;
 		break;
 	case 6:
 	case 7:
-		draw = pen != 0;
-		hits = pen != 0 && pen != 0x0E;
+		transparent = pen == 0;
+		quiet = pen == 0 || pen == 14;
 		break;
 	default:
-		draw = hits = pen != 0;
+		transparent = quiet = pen == 0;
 		break;
 	}
-	s->everOn = true;
-	uint16_t offset = y * 80 + (x >> 1);
-	if (draw) {
-		uint16_t at = reg16(l, VIDBAS) + offset;
-		uint8_t byte = l->ram[at];
-		uint8_t old = x & 1 ? byte & 15 : byte >> 4;
-		uint8_t value = s->type == 6 ? old ^ pen : pen;
-		l->ram[at] = x & 1 ? (byte & 0xF0) | value : (byte & 0x0F) | value << 4;
-		l->suzyAccesses += s->type == 6 ? 2 : 1;
-	}
-	if (hits && s->collide) {
-		// The collision buffer holds the number of the last sprite at each pixel; a sprite
-		// remembers the highest number it lands on
+	uint16_t offset = (uint16_t) (y * 80 + (x >> 1));
+	bool left = !(x & 1);
+	if (s->collide) {
 		uint16_t at = reg16(l, COLLBAS) + offset;
-		uint8_t byte = l->ram[at];
-		if (s->type != 0) {
-			uint8_t old = x & 1 ? byte & 15 : byte >> 4;
+		if (s->type == 0 && pen != 14) {
+			uint8_t byte = l->ram[at];
+			l->ram[at] = left ? (byte & 0x0F) | s->collision << 4 : (byte & 0xF0) | s->collision;
+			l->suzyAccesses += 2;
+		} else if (!quiet) {
+			// The collision buffer keeps the number of the last sprite at each pixel; a sprite
+			// remembers the highest number it lands on
+			uint8_t byte = l->ram[at];
+			uint8_t old = left ? byte >> 4 : byte & 15;
 			if (old > s->hit) {
 				s->hit = old;
 			}
+			l->ram[at] = left ? (byte & 0x0F) | s->collision << 4 : (byte & 0xF0) | s->collision;
+			l->suzyAccesses += 2;
 		}
-		l->ram[at] = x & 1 ? (byte & 0xF0) | s->collision : (byte & 0x0F) | s->collision << 4;
-		l->suzyAccesses += 2;
+	}
+	if (!transparent) {
+		uint16_t at = reg16(l, VIDBAS) + offset;
+		uint8_t byte = l->ram[at];
+		uint8_t value = pen;
+		if (s->type == 6) {
+			value ^= left ? byte >> 4 : byte & 15;
+		}
+		l->ram[at] = left ? (byte & 0x0F) | value << 4 : (byte & 0xF0) | (value & 15);
+		l->suzyAccesses += s->type == 6 ? 2 : 1;
+	}
+}
+
+// Draws one line of sprite data from x along dx, each source pixel hsize/256 pixels wide
+static void spriteLine(struct Lynx* l, struct Sprite* s, uint16_t from, uint16_t to, int x, int y, int dx,
+	int bpp, bool literal, uint32_t accum) {
+	struct Bits b = { .address = from, .end = to, .left = (uint16_t) (to - from) * 8 };
+	uint16_t hsize = reg16(l, SPRHSIZ);
+	bool render = (unsigned) y < HEIGHT;
+	unsigned value = 0;
+	for (;;) {
+		unsigned count = 1;
+		bool repeat = false;
+		if (!literal) {
+			unsigned header;
+			if (!bits(l, &b, 5, &header) || header == 0) {
+				break;
+			}
+			repeat = !(header & 0x10);
+			count = (header & 15) + 1;
+			if (repeat && !bits(l, &b, bpp, &value)) {
+				break;
+			}
+		}
+		bool ended = false;
+		while (count--) {
+			if (!repeat && !bits(l, &b, bpp, &value)) {
+				ended = true;
+				break;
+			}
+			uint8_t pen = l->pen[value & 15];
+			accum += hsize;
+			int width = accum >> 8;
+			accum &= 0xFF;
+			if (render) {
+				for (int w = 0; w < width; w++) {
+					pixel(l, s, x, y, pen);
+					x += dx;
+				}
+				if ((dx > 0 && x >= WIDTH) || (dx < 0 && x < 0)) {
+					render = false;
+				}
+			} else {
+				x += dx * width;
+			}
+		}
+		if (ended) {
+			break;
+		}
 	}
 }
 
@@ -341,6 +420,9 @@ static void pixel(struct Lynx* l, struct Sprite* s, int x, int y, uint8_t pen) {
 static void sprites(struct Lynx* l) {
 	l->suzyAccesses = 0;
 	int guard = 0;
+	// The four quadrants in the order they are drawn, for each starting quadrant: down-right,
+	// down-left, up-right, up-left as bit 0 left, bit 1 up
+	static const uint8_t order[4][4] = { { 0, 2, 3, 1 }, { 1, 0, 2, 3 }, { 2, 3, 1, 0 }, { 3, 1, 0, 2 } };
 	while (reg16(l, SCBNEXT) >> 8 && guard++ < 4096) {
 		uint16_t scb = reg16(l, SCBNEXT);
 		setReg16(l, SCBADR, scb);
@@ -350,171 +432,97 @@ static void sprites(struct Lynx* l) {
 		setReg16(l, SCBNEXT, suzyRam(l, scb + 3) | suzyRam(l, scb + 4) << 8);
 		uint16_t at = scb + 5;
 		if (l->sprctl1 & 4) {
-			// Skipped
 			continue;
 		}
 		setReg16(l, SPRDLINE, suzyRam(l, at) | suzyRam(l, at + 1) << 8);
 		setReg16(l, HPOSSTRT, suzyRam(l, at + 2) | suzyRam(l, at + 3) << 8);
 		setReg16(l, VPOSSTRT, suzyRam(l, at + 4) | suzyRam(l, at + 5) << 8);
 		at += 6;
-		// How much more of the block is loaded: sizes, then stretch, then tilt
+		// The rest of the block as deep as SPRCTL1 says: sizes, then stretch, then tilt. Stretch
+		// and tilt not loaded are zero.
 		int depth = l->sprctl1 >> 4 & 3;
-		if (depth >= 1) {
-			setReg16(l, SPRHSIZ, suzyRam(l, at) | suzyRam(l, at + 1) << 8);
-			setReg16(l, SPRVSIZ, suzyRam(l, at + 2) | suzyRam(l, at + 3) << 8);
-			at += 4;
-		}
-		if (depth >= 2) {
-			setReg16(l, STRETCH, suzyRam(l, at) | suzyRam(l, at + 1) << 8);
-			at += 2;
-		}
-		if (depth >= 3) {
-			setReg16(l, TILT, suzyRam(l, at) | suzyRam(l, at + 1) << 8);
+		setReg16(l, STRETCH, 0);
+		setReg16(l, TILT, 0);
+		static const int words[4] = { 0, 2, 3, 4 };
+		static const int regs[4] = { SPRHSIZ, SPRVSIZ, STRETCH, TILT };
+		for (int k = 0; k < words[depth]; k++) {
+			setReg16(l, regs[k], suzyRam(l, at) | suzyRam(l, at + 1) << 8);
 			at += 2;
 		}
 		if (!(l->sprctl1 & 8)) {
-			for (int i = 0; i < 8; i++) {
-				uint8_t byte = suzyRam(l, at + i);
-				l->pen[i * 2] = byte >> 4;
-				l->pen[i * 2 + 1] = byte & 15;
+			// A block ending at $xxFA has room for only twelve pens
+			int count = (at & 0xFF) == 0xFA ? 6 : 8;
+			for (int k = 0; k < count; k++) {
+				uint8_t byte = suzyRam(l, at + k);
+				l->pen[k * 2] = byte >> 4;
+				l->pen[k * 2 + 1] = byte & 15;
 			}
 		}
-		struct Sprite s = { .type = l->sprctl0 & 7, .bpp = (l->sprctl0 >> 6) + 1, .collision = l->sprcoll & 15,
-			.collide = !(l->sprcoll & 0x20) && !(l->sprsys & 0x20), .literal = l->sprctl1 & 0x80 };
-		// Four quadrants, each drawn outwards from the sprite's origin, starting with the one
-		// SPRCTL1 names
-		int quadrant = l->sprctl1 & 1 ? (l->sprctl1 & 2 ? 2 : 3) : (l->sprctl1 & 2 ? 1 : 0);
-		int firstH = 0, firstV = 0;
-		uint16_t data = reg16(l, SPRDLINE);
-		bool ended = false;
-		setReg16(l, TILTACUM, 0);
-		int16_t hposstrt = (int16_t) reg16(l, HPOSSTRT);
-		uint16_t hsize = reg16(l, SPRHSIZ), vsize = reg16(l, SPRVSIZ);
+		struct Sprite s = { .type = l->sprctl0 & 7, .collision = l->sprcoll & 15,
+			.collide = !(l->sprcoll & 0x20) && !(l->sprsys & 0x20) };
+		int bpp = (l->sprctl0 >> 6) + 1;
+		bool literal = l->sprctl1 & 0x80;
+		int flip = (l->sprctl0 & 0x20 ? 1 : 0) | (l->sprctl0 & 0x10 ? 2 : 0);
+		int start = (l->sprctl1 & 1) | (l->sprctl1 & 2);
+		int hpos = (int16_t) reg16(l, HPOSSTRT) - (int16_t) reg16(l, HOFF);
+		int vpos = (int16_t) reg16(l, VPOSSTRT) - (int16_t) reg16(l, VOFF);
+		int quadrant = 0;
+		int dir = order[start][0] ^ flip, size = order[start][0], first = dir;
+		int dx = dir & 1 ? -1 : 1, dy = dir & 2 ? -1 : 1;
+		int y = vpos;
+		uint32_t vaccum = size & 2 ? 0 : reg16(l, VSIZOFF);
 		int16_t tiltAccum = 0;
-		for (int loop = 0; loop < 4 && !ended; loop++) {
-			int hsign = quadrant == 0 || quadrant == 1 ? 1 : -1;
-			int vsign = quadrant == 0 || quadrant == 3 ? 1 : -1;
-			if (l->sprctl0 & 0x10) {
-				vsign = -vsign;
-			}
-			if (l->sprctl0 & 0x20) {
-				hsign = -hsign;
-			}
-			if (loop == 0) {
-				firstH = hsign;
-				firstV = vsign;
-			}
-			int voff = (int16_t) reg16(l, VPOSSTRT) - (int16_t) reg16(l, VOFF);
-			// A quadrant drawn the other way starts a line over, so the origin isn't drawn twice
-			if (vsign != firstV) {
-				voff += vsign;
-			}
-			uint16_t vaccum = vsign == 1 ? reg16(l, VSIZOFF) : 0;
-			if (loop > 0) {
-				// The sizes and position start again for each quadrant
-				hsize = reg16(l, SPRHSIZ);
-				hposstrt = (int16_t) reg16(l, HPOSSTRT);
-				tiltAccum = 0;
-			}
-			for (;;) {
-				uint8_t offset = suzyRam(l, data);
+		for (;;) {
+			uint16_t line = reg16(l, SPRDLINE);
+			uint8_t offset = suzyRam(l, line);
+			setReg16(l, SPRDLINE, line + offset);
+			if (offset <= 1) {
 				if (offset == 0) {
-					ended = true;
 					break;
 				}
-				if (offset == 1) {
-					// The end of this quadrant
-					data++;
-					break;
+				// The next quadrant starts from the origin again, a pixel over when it goes the
+				// other way from the first, so the origin's row or column isn't drawn twice
+				quadrant = (quadrant + 1) & 3;
+				size = order[start][quadrant];
+				dir = size ^ flip;
+				dx = dir & 1 ? -1 : 1;
+				dy = dir & 2 ? -1 : 1;
+				y = vpos;
+				vaccum = size & 2 ? 0 : reg16(l, VSIZOFF);
+				if ((dir & 2) != (first & 2)) {
+					y += dy;
 				}
-				uint16_t lineData = data + 1;
-				data += offset;
-				vaccum += vsize;
-				int rows = vaccum >> 8;
-				vaccum &= 0xFF;
-				for (int row = 0; row < rows; row++) {
-					if ((vsign == 1 && voff >= HEIGHT) || (vsign == -1 && voff < 0)) {
-						// Off the screen for good
-						voff += vsign;
-						continue;
-					}
-					if (voff >= 0 && voff < HEIGHT) {
-						int hoff = hposstrt - (int16_t) reg16(l, HOFF);
-						if (hsign != firstH) {
-							hoff += hsign;
-						}
-						uint16_t haccum = hsign == 1 ? reg16(l, HSIZOFF) : 0;
-						struct Bits b = { .address = lineData, .left = (offset - 1) * 8 };
-						// A packed line is runs: a literal or repeat flag and a count; a literal
-						// sprite is all pixels
-						int run = 0;
-						bool repeat = false;
-						unsigned value = 0;
-						for (;;) {
-							if (s.literal) {
-								if (b.left < s.bpp) {
-									break;
-								}
-								value = bits(l, &b, s.bpp);
-							} else {
-								if (run == 0) {
-									if (b.left < 5) {
-										break;
-									}
-									bool isLiteral = bits(l, &b, 1);
-									run = bits(l, &b, 4);
-									if (!isLiteral && run == 0) {
-										break;
-									}
-									run++;
-									repeat = !isLiteral;
-									if (repeat) {
-										value = bits(l, &b, s.bpp);
-									}
-								}
-								if (!repeat) {
-									if (b.left < s.bpp) {
-										break;
-									}
-									value = bits(l, &b, s.bpp);
-								}
-								run--;
-							}
-							haccum += hsize;
-							int width = haccum >> 8;
-							haccum &= 0xFF;
-							uint8_t pen = l->pen[value & 15];
-							for (int w = 0; w < width; w++) {
-								pixel(l, &s, hoff, voff, pen);
-								hoff += hsign;
-							}
-						}
-					}
-					voff += vsign;
-					// Stretch and tilt change the size and position line by line
-					hsize += reg16(l, STRETCH);
-					if (l->sprsys & 0x10) {
-						vsize += reg16(l, STRETCH);
-					}
-					tiltAccum += (int16_t) reg16(l, TILT);
-					hposstrt += tiltAccum >> 8;
-					tiltAccum &= 0xFF;
-				}
+				continue;
 			}
-			quadrant = (quadrant + 1) & 3;
+			vaccum += reg16(l, SPRVSIZ);
+			int rows = (int16_t) (vaccum >> 8);
+			vaccum &= 0xFF;
+			for (int row = 0; row < rows; row++) {
+				int x = hpos;
+				if ((dir & 1) != (first & 1)) {
+					x += dx;
+				}
+				spriteLine(l, &s, line + 1, line + offset, x, y, dx, bpp, literal, size & 1 ? 0 : reg16(l, HSIZOFF));
+				y += dy;
+				// Tilt moves each row's start, stretch widens it; both carry on into the next
+				// quadrant, and the stretched size stays in the register
+				tiltAccum = (int16_t) (tiltAccum + (int16_t) reg16(l, TILT));
+				hpos += tiltAccum >> 8;
+				tiltAccum &= 0xFF;
+				setReg16(l, SPRHSIZ, reg16(l, SPRHSIZ) + reg16(l, STRETCH));
+			}
+			if (l->sprsys & 0x10) {
+				setReg16(l, SPRVSIZ, reg16(l, SPRVSIZ) + (int16_t) reg16(l, STRETCH) * rows);
+			}
 		}
-		if (s.collide && s.type != 1 && s.type != 5) {
-			// The highest collision number seen goes into the sprite's block
-			uint16_t depository = scb + reg16(l, COLLOFF);
-			uint8_t value = (l->ram[depository] & 0xF0) | s.hit;
-			if (l->sprgo & 4) {
-				value = (value & 0x7F) | (s.everOn ? 0 : 0x80);
-			}
-			l->ram[depository] = value;
+		uint16_t depository = scb + reg16(l, COLLOFF);
+		if (s.collide && (s.type == 2 || s.type == 3 || s.type == 4 || s.type == 6 || s.type == 7)) {
+			l->ram[depository] = s.hit;
 			l->suzyAccesses++;
-		} else if (l->sprgo & 4) {
-			uint16_t depository = scb + reg16(l, COLLOFF);
-			l->ram[depository] = (l->ram[depository] & 0x7F) | (s.everOn ? 0 : 0x80);
+		}
+		if (l->sprgo & 4) {
+			// Everon: whether any of the sprite landed on the screen
+			l->ram[depository] = s.everOn ? l->ram[depository] & 0x7F : l->ram[depository] | 0x80;
 		}
 	}
 	// The CPU is stopped while Suzy has the bus
@@ -843,7 +851,8 @@ static uint8_t mikeyRead(struct Lynx* l, uint8_t at) {
 		return l->mstereo;
 	case 0x80:
 	case 0x81:
-		return l->irqs;
+		// The UART's interrupt is a level, not a latch: it shows for as long as its cause lasts
+		return l->irqs | ((((l->serctl & 0x80) && !l->txWaiting) || ((l->serctl & 0x40) && l->rxReady)) ? 0x10 : 0);
 	case 0x84:
 	case 0x85:
 		return 0;
@@ -854,10 +863,12 @@ static uint8_t mikeyRead(struct Lynx* l, uint8_t at) {
 		// data out, is ever high (the external power pin high would mean the battery is failing)
 		return (l->iodat & l->iodir) | (~l->iodir & (l->eepromDo ? 0x10 : 0));
 	case 0x8C:
-		// The serial port: ready to send, nothing received
-		return 0xA0;
+		// The UART's status: the transmit buffer is free, everything has been sent, a byte came in
+		return (l->txWaiting ? 0 : 0x80) | (l->rxReady ? 0x40 : 0) | (!l->txWaiting && !l->txBits ? 0x20 : 0)
+			| (l->overrun ? 0x08 : 0);
 	case 0x8D:
-		return 0xFF;
+		l->rxReady = false;
+		return l->rxData;
 	case 0x92:
 		return l->dispctl;
 	default:
@@ -960,6 +971,18 @@ static void mikeyWrite(struct Lynx* l, uint8_t at, uint8_t value) {
 		break;
 	case 0x8C:
 		l->serctl = value;
+		if (value & 8) {
+			l->overrun = false;
+		}
+		break;
+	case 0x8D:
+		if (!l->txBits) {
+			l->txData = value;
+			l->txBits = 11;
+		} else {
+			l->txNext = value;
+			l->txWaiting = true;
+		}
 		break;
 	case 0x92:
 		l->dispctl = value;
@@ -985,7 +1008,13 @@ static void mikeyWrite(struct Lynx* l, uint8_t at, uint8_t value) {
 // --- The bus
 
 static inline uint8_t busRead(struct Lynx* l, uint16_t address) {
-	l->ticks += CYCLE_TICKS;
+	// Page mode: an instruction byte fetched while the CPU's instruction stream is open keeps the
+	// RAM's row and takes a tick less, except at the start of each 16 bytes. Data reads and
+	// writes close the stream. Off until MAPCTL is first written, and when its bit 7 is set.
+	bool fetch = address == (uint16_t) (l->cpu.pc - 1);
+	bool page = fetch && l->streamOpen && (address & 15) && l->pageMode;
+	l->ticks += page ? CYCLE_TICKS - 1 : CYCLE_TICKS;
+	l->streamOpen = fetch;
 	if (address >= 0xFC00) {
 		if (address < 0xFD00) {
 			if (!(l->mapctl & 1)) {
@@ -1011,6 +1040,7 @@ static inline uint8_t busRead(struct Lynx* l, uint16_t address) {
 
 static inline void busWrite(struct Lynx* l, uint16_t address, uint8_t value) {
 	l->ticks += CYCLE_TICKS;
+	l->streamOpen = false;
 	if (address >= 0xFC00) {
 		if (address < 0xFD00) {
 			if (!(l->mapctl & 1)) {
@@ -1025,6 +1055,7 @@ static inline void busWrite(struct Lynx* l, uint16_t address, uint8_t value) {
 			}
 		} else if (address == 0xFFF9) {
 			l->mapctl = value;
+			l->pageMode = !(value & 0x80);
 			return;
 		}
 	}
@@ -1045,6 +1076,9 @@ static void power(struct Lynx* l) {
 	memset(l->timer, 0, sizeof(l->timer));
 	memset(l->reg, 0, sizeof(l->reg));
 	l->mapctl = 0;
+	l->pageMode = l->streamOpen = false;
+	l->txBits = 0;
+	l->txWaiting = l->rxReady = l->overrun = false;
 	l->irqs = 0;
 	l->dispctl = 0;
 	l->line = 0;

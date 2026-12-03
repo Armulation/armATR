@@ -26,6 +26,11 @@ def load(path):
 
 def score(ours, theirs):
     """The best share of matching pixels over vertical shifts, and the shift."""
+    if theirs.shape == ours.shape[::-1] and theirs.shape[0] != theirs.shape[1]:
+        # The reference turned the picture for a game played sideways: try both ways
+        a = score(ours, np.rot90(theirs, 1))
+        b = score(ours, np.rot90(theirs, -1))
+        return max(a, b)
     if theirs.shape[1] != ours.shape[1]:
         # Doubled or halved width
         if theirs.shape[1] == ours.shape[1] * 2:
@@ -35,10 +40,11 @@ def score(ours, theirs):
         else:
             return 0.0, 0
     best = (0.0, 0)
-    for dy in range(-48, 49):
+    reach = min(48, min(ours.shape[0], theirs.shape[0]) // 4)
+    for dy in range(-reach, reach + 1):
         a0, b0 = max(0, dy), max(0, -dy)
         n = min(ours.shape[0] - a0, theirs.shape[0] - b0)
-        if n < 120:
+        if n < min(ours.shape[0], theirs.shape[0]) * 3 // 4:
             continue
         a = ours[a0:a0 + n].ravel().astype(np.uint64)
         b = theirs[b0:b0 + n].ravel().astype(np.uint64)
@@ -68,7 +74,9 @@ def run(game):
         if os.environ.get('RETROINPUT'):
             b += ['--input', os.environ['RETROINPUT']]
         subprocess.run(a + [game, str(frames)], capture_output=True, timeout=300)
-        subprocess.run(b, capture_output=True, timeout=300)
+        rb = subprocess.run(b, capture_output=True, timeout=300)
+        if os.environ.get("DEBUG"):
+            print(b, rb.returncode, rb.stdout, rb.stderr[-300:])
         ours = tmp + f'/a{frames:05d}.ppm'
         if not os.path.exists(ours):
             return (0.0, 0, 0, game, 'no picture of ours')
@@ -80,7 +88,7 @@ def run(game):
             if not os.path.exists(path):
                 continue
             s, dy = score(ours_a, load(path))
-            if s > best[0]:
+            if best_path is None or s > best[0]:
                 best, best_path = (s, dy, off), path
         if best_path is None:
             return (0.0, 0, 0, game, 'no picture of theirs')
