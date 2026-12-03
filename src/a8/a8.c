@@ -19,17 +19,8 @@ enum { LINE_CYCLES = 114, WIDTH = A8_WIDTH, HEIGHT = A8_HEIGHT, FIRST_LINE = A8_
 
 enum { COLPM0, COLPM1, COLPM2, COLPM3, COLPF0, COLPF1, COLPF2, COLPF3, COLBK };
 
-// A scan line's playfield, as ANTIC makes it: for each colour clock the colour register it shows
-// (COLBK for none) and, for the one-bit high resolution modes, the two half-clock pixels
-struct Playfield {
-	uint8_t reg[228];
-	uint8_t hires[228];
-	bool hiresLine;
-	// The GTIA modes: a four-bit value every two colour clocks
-	uint8_t value[228];
-};
-
-static void drawLine(struct A8* a, const struct Playfield* pf) {
+// Draws colour clocks from to to of the line with GTIA's registers as they are now
+static void drawRange(struct A8* a, const struct Playfield* pf, int from, int to) {
 	struct Gtia* g = &a->gtia;
 	int y = a->antic.line - FIRST_LINE;
 	// Where the players and missiles are, by colour clock
@@ -66,7 +57,7 @@ static void drawLine(struct A8* a, const struct Playfield* pf) {
 	uint32_t* out = y >= 0 && y < HEIGHT ? a->pixels + (size_t) y * WIDTH : NULL;
 	bool fifth = g->prior & 0x10;
 	int mode = g->prior >> 6;
-	for (int x = LEFT_CLOCK; x < LEFT_CLOCK + WIDTH / 2; x++) {
+	for (int x = from; x < to; x++) {
 		uint8_t reg = pf->reg[x];
 		uint8_t p = players[x], m = missiles[x];
 		// The playfield as collisions see it: one bit for each of PF0-PF3
@@ -425,7 +416,8 @@ static void sound(struct A8* a) {
 static void lineStart(struct A8* a) {
 	struct Antic* n = &a->antic;
 	a->stolen = 9;
-	a->drawn = false;
+	a->pfReady = false;
+	a->drawnClock = LEFT_CLOCK;
 	if (n->line == 248) {
 		// The vertical blank: the display list waits for the next frame
 		n->nmist = (n->nmist & 0x20) | 0x40;
@@ -470,16 +462,36 @@ static void lineStart(struct A8* a) {
 	}
 }
 
-static void lineDraw(struct A8* a) {
-	if (a->drawn) {
+enum { LINE_END_CLOCK = LEFT_CLOCK + WIDTH / 2 };
+
+// Drawing a line as the beam goes, so a register changed partway along shows from there, needs
+// ANTIC's fetches on the cycles they take on the console; with them taken as one block at the
+// start of the line, a write lands at the wrong place along it. Until then a line is drawn whole
+// at cycle 104, and a change shows from the next line.
+enum { MIDLINE = 0 };
+
+// Draws the line up to a colour clock: before a register that changes the picture is written, so
+// a change partway along a line shows from where the beam is
+static void catchUp(struct A8* a, int clock) {
+	if (a->antic.line < FIRST_LINE || a->antic.line >= 248) {
 		return;
 	}
-	a->drawn = true;
-	struct Playfield pf;
-	if (a->antic.line >= FIRST_LINE && a->antic.line < 248) {
-		playfield(a, &pf);
-		drawLine(a, &pf);
+	if (clock > LINE_END_CLOCK) {
+		clock = LINE_END_CLOCK;
 	}
+	if (clock <= a->drawnClock) {
+		return;
+	}
+	if (!a->pfReady) {
+		playfield(a, &a->pf);
+		a->pfReady = true;
+	}
+	drawRange(a, &a->pf, a->drawnClock, clock);
+	a->drawnClock = clock;
+}
+
+static void lineDraw(struct A8* a) {
+	catchUp(a, LINE_END_CLOCK);
 }
 
 // One CPU cycle. ANTIC's stolen cycles are taken as a block at the start of the line.
@@ -511,7 +523,7 @@ static inline void cycle(struct A8* a) {
 		a->stolen = 0;
 		sound(a);
 	}
-	if (a->cycle >= 104 && !a->drawn) {
+	if (!MIDLINE && a->cycle >= 104) {
 		lineDraw(a);
 	}
 	a->cycle++;
@@ -533,6 +545,9 @@ static inline void cycle(struct A8* a) {
 	}
 	if (a->computer && a8Now(a) >= a->sio.nextByte) {
 		a8SioTick(a);
+	}
+	if (a->tape && a8Now(a) >= a->tapeState.next) {
+		a8TapeTick(a);
 	}
 }
 
@@ -571,7 +586,7 @@ static uint8_t gtiaRead(struct A8* a, uint16_t address) {
 	if (reg < 20) {
 		// TRIG0-3: the fire buttons; on the XL/XE TRIG3 says a cartridge is in
 		if (a->computer && reg == 19 && a->xl) {
-			return a->cartKind != A8_CART_NONE && !a->cartOff;
+			return a->cartKind != A8_CART_NONE && !a->cartOff && !(a->cartKind == A8_CART_SIC && (a->cartBank & 0x40));
 		}
 		if (a->computer && reg >= 18 && a->xl) {
 			return 1;
@@ -589,6 +604,9 @@ static uint8_t gtiaRead(struct A8* a, uint16_t address) {
 			if (a->holdOption) {
 				keys |= A8_OPTION;
 			}
+			if (a->holdStart) {
+				keys |= A8_START;
+			}
 			return 0x07 & ~(keys | (g->consol & 7));
 		}
 		return g->consol & 15;
@@ -599,6 +617,10 @@ static uint8_t gtiaRead(struct A8* a, uint16_t address) {
 static void gtiaWrite(struct A8* a, uint16_t address, uint8_t value) {
 	struct Gtia* g = &a->gtia;
 	uint8_t reg = address & 0x1F;
+	if (reg != 0x1F && MIDLINE) {
+		// The beam has drawn two colour clocks for each cycle of the line so far
+		catchUp(a, 2 * a->cycle);
+	}
 	if (reg < 4) {
 		g->hposp[reg] = value;
 	} else if (reg < 8) {
@@ -658,7 +680,7 @@ static uint8_t peekComputer(struct A8* a, uint16_t address, bool antic) {
 		if (a8CartRead(a, address, &v)) {
 			return v;
 		}
-		if (address >= 0xA000 && a->basicOn && a->haveBasic && !(a->xl && (b & 2))) {
+		if (address >= 0xA000 && a->haveBasic && (a->xl ? !(b & 2) : a->basicOn)) {
 			return a->basic[address - 0xA000];
 		}
 	}
@@ -756,6 +778,8 @@ static void piaWrite(struct A8* a, uint16_t address, uint8_t value) {
 		break;
 	case 2:
 		p->pactl = value;
+		// CA2 as an output held low runs the program recorder's motor
+		a8TapeMotor(a, (value & 0x38) == 0x30);
 		break;
 	default: {
 		// CB2 as an output (bits 5 and 4 set) is the serial bus's command line, asserted low
@@ -797,15 +821,20 @@ static uint8_t computerRead(struct A8* a, uint16_t address) {
 	switch (address >> 8) {
 	case 0xD0:
 		return gtiaRead(a, address);
-	case 0xD2:
-		return pokeyRead(&a->pokey, address);
+	case 0xD2: {
+		uint8_t v = pokeyRead(&a->pokey, address);
+		if ((address & 15) == 15 && a->tape) {
+			// SKSTAT bit 4: the serial input line, as the tape plays it
+			v = (v & ~0x10) | (a8TapeLine(a) ? 0x10 : 0);
+		}
+		return v;
+	}
 	case 0xD3:
 		return piaRead(a, address);
 	case 0xD4:
 		return anticRegRead(a, address);
 	case 0xD5:
-		// A cartridge's control area: written to, not read
-		return 0xFF;
+		return a8CartControlRead(a, address);
 	default:
 		return 0xFF;
 	}
@@ -867,7 +896,7 @@ static void computerWrite(struct A8* a, uint16_t address, uint8_t value) {
 			if (a8CartRead(a, address, &v)) {
 				return;
 			}
-			if (address >= 0xA000 && a->basicOn && a->haveBasic && !(a->xl && (b & 2))) {
+			if (address >= 0xA000 && a->haveBasic && (a->xl ? !(b & 2) : a->basicOn)) {
 				return;
 			}
 		}
@@ -882,6 +911,9 @@ static void computerWrite(struct A8* a, uint16_t address, uint8_t value) {
 		pokeyWrite(&a->pokey, address, value);
 		if ((address & 15) == 13) {
 			a8SioSend(a, value);
+		}
+		if ((address & 15) == 15 && a->tape) {
+			a8TapeReceiverReset(a);
 		}
 		sound(a);
 		break;
@@ -993,8 +1025,60 @@ static void makeColors(struct A8* a) {
 }
 
 // The computers: the keyboard's key through POKEY, the paddles' pots, Break and Reset
+// The key code for a character typed for the player (letters, digits and what a command needs)
+static uint16_t typedKey(char c) {
+	static const struct {
+		char c;
+		uint8_t code;
+	} keys[] = {
+		{ 'A', 0x3F }, { 'B', 0x15 }, { 'C', 0x12 }, { 'D', 0x3A }, { 'E', 0x2A }, { 'F', 0x38 }, { 'G', 0x3D },
+		{ 'H', 0x39 }, { 'I', 0x0D }, { 'J', 0x01 }, { 'K', 0x05 }, { 'L', 0x00 }, { 'M', 0x25 }, { 'N', 0x23 },
+		{ 'O', 0x08 }, { 'P', 0x0A }, { 'Q', 0x2F }, { 'R', 0x28 }, { 'S', 0x3E }, { 'T', 0x2D }, { 'U', 0x0B },
+		{ 'V', 0x10 }, { 'W', 0x2E }, { 'X', 0x16 }, { 'Y', 0x2B }, { 'Z', 0x17 }, { '0', 0x32 }, { '1', 0x1F },
+		{ '2', 0x1E }, { '3', 0x1A }, { '4', 0x18 }, { '5', 0x1D }, { '6', 0x1B }, { '7', 0x33 }, { '8', 0x35 },
+		{ '9', 0x30 }, { ' ', 0x21 }, { '\n', 0x0C }, { '"', 0x1E | 0x40 }, { ':', 0x02 | 0x40 }, { ',', 0x20 },
+		{ '.', 0x22 },
+	};
+	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		if (keys[i].c == c) {
+			return keys[i].code;
+		}
+	}
+	return 0x21;
+}
+
 static void updateInputComputer(struct A8* a) {
 	uint16_t key = a->input.key;
+	uint32_t frame = (uint32_t) (a->frameStart / ((uint64_t) a->lines * 114));
+	if (a->typing && !a->typing[a->typed] && a->typingNext && a->tapeState.started && !a->tapeState.motor) {
+		// Loaded: the next line once the tape has been still a second
+		if (++a->typeWait >= 60) {
+			a->typing = a->typingNext;
+			a->typingNext = NULL;
+			a->typed = 0;
+		}
+	} else {
+		a->typeWait = 0;
+	}
+	if (a->typing && a->typing[a->typed] && frame >= 300 && !key) {
+		// A character at a time, each once the OS has taken the last from CH: down for four
+		// frames, then up
+		if (a->typeHeld < 4) {
+			if (a->typeHeld || a->ram[0x2FC] == 0xFF) {
+				key = A8_KEY_DOWN | typedKey(a->typing[a->typed]);
+				a->typeHeld++;
+			}
+		} else if (++a->typeHeld >= 8) {
+			a->typeHeld = 0;
+			a->typed++;
+		}
+	}
+	if (a->tape && !a->tapeState.started && a->holdStart == 0 && !key && !(a->typing && a->typing[a->typed])) {
+		// The OS beeps and waits for a key before it starts the tape: tap the space bar
+		if (frame % 60 < 4 && frame < 1500) {
+			key = A8_KEY_DOWN | 0x21;
+		}
+	}
 	pokeyKey(&a->pokey, key & A8_KEY_DOWN, (uint8_t) key);
 	a->pokey.shiftDown = (key & A8_KEY_DOWN) && (key & A8_KEY_SHIFT);
 	for (int i = 0; i < 4; i++) {
@@ -1077,6 +1161,14 @@ static void power(struct A8* a) {
 	// The OS checks Option early in its start: held, the XL leaves BASIC off
 	a->holdOption = a->computer && !a->basicOn ? 120 : 0;
 	a->pokey.serialBaud = a->computer;
+	a->xexAt = 0;
+	a->xexPhase = a->xex ? A8_XEX_WAIT : A8_XEX_NONE;
+	memset(&a->tapeState, 0, sizeof(a->tapeState));
+	a->tapeState.next = UINT64_MAX;
+	a->holdStart = a->tape && !a->typing ? 240 : 0;
+	a->typed = 0;
+	a->typeHeld = 0;
+	a->typeWait = 0;
 	a8CpuReset(a, &a->cpu);
 }
 
@@ -1116,6 +1208,78 @@ static bool nameHas(const char* name, const char* word) {
 	return false;
 }
 
+// --- XEX programs: DOS's binary loader, run by the emulator once the OS hands over to DOS
+
+// Where a call into the program returns to: an address no program runs (the stack page's foot)
+enum { XEX_RETURN = 0x0100 };
+
+static void xexCall(struct A8* a, uint16_t address) {
+	// As JSR does: the return address less one goes on the stack
+	uint16_t back = XEX_RETURN - 1;
+	a->ram[0x100 + a->cpu.s--] = back >> 8;
+	a->ram[0x100 + a->cpu.s--] = back & 0xFF;
+	a->cpu.pc = address;
+}
+
+// Loads segments until one sets INITAD (and calls it) or the file ends (and runs it)
+static void xexLoad(struct A8* a) {
+	const uint8_t* f = a->xex;
+	while (a->xexAt + 4 <= a->xexSize) {
+		uint32_t at = a->xexAt;
+		if (f[at] == 0xFF && f[at + 1] == 0xFF) {
+			at += 2;
+			if (at + 4 > a->xexSize) {
+				break;
+			}
+		}
+		uint16_t start = f[at] | f[at + 1] << 8, end = f[at + 2] | f[at + 3] << 8;
+		at += 4;
+		if (end < start) {
+			break;
+		}
+		// INITAD is cleared before each segment, as DOS does, to see whether this one sets it
+		a->ram[0x2E2] = a->ram[0x2E3] = 0;
+		for (uint32_t i = 0; i <= (uint32_t) (end - start) && at < a->xexSize; i++, at++) {
+			computerWrite(a, (uint16_t) (start + i), f[at]);
+		}
+		a->xexAt = at;
+		uint16_t init = a->ram[0x2E2] | a->ram[0x2E3] << 8;
+		if (init) {
+			a->xexPhase = A8_XEX_INIT;
+			xexCall(a, init);
+			return;
+		}
+	}
+	// The end of the file: the program runs from RUNAD, or if it set none, from its first segment
+	a->xexPhase = A8_XEX_DONE;
+	uint16_t run = a->ram[0x2E0] | a->ram[0x2E1] << 8;
+	if (run) {
+		xexCall(a, run);
+	}
+}
+
+// Before each instruction while a program loads
+static void xexStep(struct A8* a) {
+	switch (a->xexPhase) {
+	case A8_XEX_WAIT: {
+		// The OS has started and goes to DOS (DOSVEC): the loader takes over there
+		uint16_t dosvec = a->ram[0x0A] | a->ram[0x0B] << 8;
+		if (dosvec && a->cpu.pc == dosvec) {
+			a->ram[0x2E0] = a->ram[0x2E1] = 0;
+			a->xexPhase = A8_XEX_LOAD;
+			xexLoad(a);
+		}
+		break;
+	}
+	case A8_XEX_INIT:
+		if (a->cpu.pc == XEX_RETURN) {
+			// The init routine returned: on with the next segments
+			xexLoad(a);
+		}
+		break;
+	}
+}
+
 // A computer with a cartridge or a disk in drive 1
 static void* createComputer(const struct AtrGame* game, char* error, size_t errorSize) {
 	const char* machine = game->option ? game->option("a8_machine") : NULL;
@@ -1140,9 +1304,31 @@ static void* createComputer(const struct AtrGame* game, char* error, size_t erro
 	a->lines = a->pal ? 312 : 262;
 	const uint8_t* data = game->data;
 	size_t size = game->size;
-	bool disk = (size >= 16 && data[0] == 0x96 && data[1] == 0x02) || (size >= 16 && !memcmp(data, "AT8X", 4))
-		|| (size % 128 == 0 && size >= 92160 && size <= 0x200000 && !(size == 0x20000 || size == 0x40000));
-	if (disk) {
+	bool tape = size >= 8 && !memcmp(data, "FUJI", 4);
+	bool xex = !tape && size >= 6 && data[0] == 0xFF && data[1] == 0xFF;
+	bool disk = !xex && !tape && ((size >= 16 && data[0] == 0x96 && data[1] == 0x02) || (size >= 16 && !memcmp(data, "AT8X", 4))
+		|| (size % 128 == 0 && size >= 92160 && size <= 0x200000 && !(size == 0x20000 || size == 0x40000)));
+	if (tape) {
+		a8TapeLoad(a, data, size);
+		// A BASIC program saved to tape (CSAVE) rather than a boot tape: its first record starts
+		// with BASIC's pointers, LOMEM 0 and VNTP $0100
+		const uint8_t* first = NULL;
+		for (size_t at = 0; at + 8 <= size; at += 8 + (data[at + 4] | data[at + 5] << 8)) {
+			if (!memcmp(data + at, "data", 4)) {
+				first = data + at + 8;
+				break;
+			}
+		}
+		if (first && first[3] == 0 && first[4] == 0 && first[6] == 0x01 && game->bios2) {
+			// Saved with CSAVE: CLOAD reads its short gaps, then RUN once it is in
+			a->typing = "CLOAD\n";
+			a->typingNext = "RUN\n";
+		}
+	} else if (xex) {
+		a->xex = malloc(size);
+		memcpy(a->xex, data, size);
+		a->xexSize = (uint32_t) size;
+	} else if (disk) {
 		if (!a8DiskLoad(&a->disk[0], data, size, error, errorSize)) {
 			free(a);
 			return NULL;
@@ -1161,6 +1347,7 @@ static void* createComputer(const struct AtrGame* game, char* error, size_t erro
 		a->cartKind = type == 1 ? A8_CART_8K : type == 2 ? A8_CART_16K
 			: type == 12 || type == 13 || type == 14 || type == 23 || type == 24 || type == 25 ? A8_CART_XEGS
 			: type == 33 || type == 34 || type == 35 || type == 36 || type == 37 || type == 38 ? A8_CART_XEGS_SWITCH
+			: type == 54 || type == 55 || type == 56 ? A8_CART_SIC
 			: a8CartDetect(data, size);
 		if (a->cartKind == A8_CART_NONE) {
 			snprintf(error, errorSize, "not a cartridge or disk image the Atari 8-bit computers take (%zu bytes)", size);
@@ -1176,7 +1363,7 @@ static void* createComputer(const struct AtrGame* game, char* error, size_t erro
 		a->haveBasic = true;
 	}
 	const char* basic = game->option ? game->option("a8_basic") : NULL;
-	a->basicOn = a->haveBasic && (basic ? !strcmp(basic, "on") : disk && a8DiskHasDos(&a->disk[0]));
+	a->basicOn = a->haveBasic && (basic ? !strcmp(basic, "on") : (disk && a8DiskHasDos(&a->disk[0])) || a->typing);
 	blipInit(&a->blip, a->pal ? 1773447.0 : 1789772.5, ATR_SAMPLE_RATE);
 	makeColors(a);
 	power(a);
@@ -1260,6 +1447,8 @@ static void destroy(void* console) {
 	for (int i = 0; i < 4; i++) {
 		a8DiskFree(&a->disk[i]);
 	}
+	free(a->xex);
+	free(a->tape);
 	free(a);
 }
 
@@ -1279,6 +1468,9 @@ static void run(void* console, const struct AtrInput* input) {
 	if (a->holdOption) {
 		a->holdOption--;
 	}
+	if (a->holdStart) {
+		a->holdStart--;
+	}
 	a->frameDone = false;
 	static long trace = -1;
 	if (trace < 0) {
@@ -1289,6 +1481,9 @@ static void run(void* console, const struct AtrInput* input) {
 			trace--;
 			fprintf(stderr, "%04X a%02X x%02X y%02X s%02X p%02X line %d c%d\n", a->cpu.pc, a->cpu.a, a->cpu.x, a->cpu.y,
 				a->cpu.s, a->cpu.p, a->antic.line, a->cycle);
+		}
+		if (a->xexPhase && a->xexPhase != A8_XEX_DONE) {
+			xexStep(a);
 		}
 		a8CpuStep(a, &a->cpu);
 	}
@@ -1332,8 +1527,12 @@ static bool stateLoad(void* console, const uint8_t* data, size_t size) {
 	uint8_t* rom = a->rom;
 	struct A8Disk disks[4];
 	memcpy(disks, a->disk, sizeof(disks));
+	uint8_t* xex = a->xex;
+	uint8_t* tape = a->tape;
 	memcpy(a, data, sizeof(*a));
 	a->rom = rom;
+	a->xex = xex;
+	a->tape = tape;
 	memcpy(a->disk, disks, sizeof(disks));
 	return true;
 }

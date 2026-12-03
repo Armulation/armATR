@@ -29,6 +29,16 @@ enum { A8_KEY_DOWN = 0x100, A8_KEY_SHIFT = 0x40, A8_KEY_CONTROL = 0x80 };
 
 enum { A8_WIDTH = 384, A8_HEIGHT = 240, A8_FIRST_LINE = 8 };
 
+// A scan line's playfield, as ANTIC makes it: for each colour clock the colour register it shows
+// (COLBK for none) and, for the one-bit high resolution modes, the two half-clock pixels
+struct Playfield {
+	uint8_t reg[228];
+	uint8_t hires[228];
+	bool hiresLine;
+	// The GTIA modes: a four-bit value every two colour clocks
+	uint8_t value[228];
+};
+
 struct Antic {
 	uint8_t dmactl, chactl, chbase, pmbase, hscrol, vscrol, nmien, nmist;
 	uint16_t dlist, scan;
@@ -53,7 +63,7 @@ struct Pia {
 	uint8_t outA, ddrA, outB, ddrB, pactl, pbctl;
 };
 
-enum A8Cart { A8_CART_NONE, A8_CART_8K, A8_CART_16K, A8_CART_XEGS, A8_CART_XEGS_SWITCH };
+enum A8Cart { A8_CART_NONE, A8_CART_8K, A8_CART_16K, A8_CART_XEGS, A8_CART_XEGS_SWITCH, A8_CART_SIC };
 
 // A disk drive on the serial bus with its image: sectors of 128 or 256 bytes, the first three
 // always 128; an ATX image also has each track's sectors where they are on the disk
@@ -100,6 +110,18 @@ struct A8Sio {
 	uint32_t weakSeed;
 };
 
+// The program recorder: the chunk the tape is at, the record playing and its byte, the bit time
+struct A8Tape {
+	uint32_t at, record, recordLength, byte, bitCycles;
+	// When the playing byte started and when it ends (a8Now's cycles), and when the motor stopped
+	uint64_t byteStart, next, stoppedAt;
+	bool motor, started;
+	// The byte coming in was cut off: POKEY's receiver was reset (SKCTL) partway through it
+	bool dropped;
+	// The motor is off but the tape coasts to the end of the byte it was playing
+	bool coasting;
+};
+
 struct A8 {
 	struct M6502 cpu;
 	struct Antic antic;
@@ -127,7 +149,11 @@ struct A8 {
 	uint64_t frameStart;
 	// The computers hold Option through start-up so the XL's BASIC stays off
 	int holdOption;
-	bool wsync, drawn, frameDone;
+	bool wsync, frameDone;
+	// The line being shown: its playfield once made, and how far along it is drawn (colour clock)
+	struct Playfield pf;
+	bool pfReady;
+	int drawnClock;
 	// GTIA's speaker (CONSOL bit 3), heard through the sound
 	bool speaker;
 	struct AtrInput input;
@@ -142,7 +168,27 @@ struct A8 {
 	bool bountyBob;
 	uint32_t bobBase;
 	struct A8Disk disk[4];
+	struct A8Tape tapeState;
+	// A CAS image in the program recorder (not in a save state)
+	uint8_t* tape;
+	uint32_t tapeSize;
+	// Booting a tape: Start held at power-on, then a key when the OS beeps for one
+	int holdStart;
+	// Keys typed for the player (a BASIC tape's CLOAD, then RUN once loaded): the text, how far
+	// along it is, and the line that follows
+	const char* typing;
+	const char* typingNext;
+	uint16_t typed, typeWait;
+	uint8_t typeHeld;
+	// An XEX program, loaded the way DOS would once the OS has started (not in a save state)
+	uint8_t* xex;
+	uint32_t xexSize;
+	// Where the loader is in the file, and what it is doing (A8_XEX_*)
+	uint32_t xexAt;
+	uint8_t xexPhase;
 };
+
+enum { A8_XEX_NONE, A8_XEX_WAIT, A8_XEX_LOAD, A8_XEX_INIT, A8_XEX_DONE };
 
 static inline uint64_t a8Now(const struct A8* a) {
 	return a->frameStart + (uint64_t) a->antic.line * 114 + (uint64_t) a->cycle;
@@ -159,11 +205,22 @@ void a8SioCommandLine(struct A8* a, bool asserted);
 // The drive's next byte arrives when a8Now reaches a->sio.nextByte
 void a8SioTick(struct A8* a);
 
+// tape.c: the program recorder
+bool a8TapeLoad(struct A8* a, const uint8_t* data, size_t size);
+void a8TapeMotor(struct A8* a, bool on);
+void a8TapeTick(struct A8* a);
+// The serial input line as the tape drives it (SKSTAT bit 4): true at mark
+bool a8TapeLine(const struct A8* a);
+// A write to SKCTL resets POKEY's serial receiver: the byte arriving is lost
+void a8TapeReceiverReset(struct A8* a);
+
 // cart.c: the computers' cartridges
 enum A8Cart a8CartDetect(const uint8_t* rom, size_t size);
 // A byte from the cartridge's area ($8000-$BFFF), false if the cartridge doesn't drive it
 bool a8CartRead(struct A8* a, uint16_t address, uint8_t* value);
 // An access to $D500-$D5FF
 void a8CartControl(struct A8* a, uint16_t address, uint8_t value);
+// A read of $D500-$D5FF: the board's register, or 0xFF where it has none
+uint8_t a8CartControlRead(struct A8* a, uint16_t address);
 
 #endif

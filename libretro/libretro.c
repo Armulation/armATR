@@ -135,7 +135,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
 	info->library_name = "armATR";
 	info->library_version = ARMATR_VERSION;
-	info->valid_extensions = "a26|bin|a52|a78|lnx|lyx|o|bll|atr|atx|xfd|car|rom";
+	info->valid_extensions = "a26|bin|a52|a78|lnx|lyx|o|bll|atr|atx|xfd|car|rom|xex|cas";
 	info->need_fullpath = false;
 	info->block_extract = false;
 }

@@ -14,7 +14,8 @@ src/common/        what consoles share: the sound resampler (blip), and chips mo
                    has (TIA sound, RIOT, POKEY) once a second console needs them
 src/a26/           Atari 2600: 6507, TIA, RIOT, cartridge boards
 src/a8/            Atari 5200 and 400/800/XL/XE: Sally, ANTIC, GTIA, POKEY; the computers' PIA,
-                   cartridges (cart.c) and an 810 disk drive on the serial bus (sio.c)
+                   cartridges (cart.c), an 810 disk drive on the serial bus (sio.c), the program
+                   recorder (tape.c) and the XEX loader (a8.c)
 src/a78/           Atari 7800: Sally, MARIA, TIA sound, RIOT, cartridge boards and their sound chips
 src/lynx/          Atari Lynx: 65SC02, Mikey, Suzy, cartridge, EEPROM
 tools/atrrun.c     the headless runner: frame and sound hashes, pictures, scripted input
@@ -58,3 +59,4 @@ being stopped.
 - Frame and sound hashes of games and test ROMs pinned once they match the reference emulator
   (`tests/<console>/`), run by `tools/check.sh`.
 - `atrrun --state-check`: a state saved and loaded every frame changes nothing.
+- `tools/acid800.py`: Altirra's Acid800 tests for the 8-bit computers, read off the screen.
