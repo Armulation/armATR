@@ -14,8 +14,8 @@
 // folder name. The RetroPad is the console's controller; what it lacks (the 2600 and 5200 keypads)
 // is on the keyboard too.
 
-#ifndef MAGATR_VERSION
-#define MAGATR_VERSION "0.1"
+#ifndef ARMATR_VERSION
+#define ARMATR_VERSION "0.1"
 #endif
 
 static retro_environment_t environ_cb;
@@ -50,21 +50,21 @@ enum { DEVICE_JOYSTICK, DEVICE_PADDLES, DEVICE_KEYPAD, DEVICE_DRIVING, DEVICE_GE
 static unsigned portDevice[2] = { RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD };
 
 static struct retro_core_option_v2_definition optionDefinitions[] = {
-	{ "magatr_region", "Region", NULL, "The TV standard. Auto goes by the file's name and header, and on the 2600 by how many lines the game draws.",
+	{ "armatr_region", "Region", NULL, "The TV standard. Auto goes by the file's name and header, and on the 2600 by how many lines the game draws.",
 		NULL, NULL, { { "auto", "Auto" }, { "ntsc", "NTSC" }, { "pal", "PAL" }, { "secam", "SECAM (2600)" }, { NULL, NULL } }, "auto" },
-	{ "magatr_bios", "Use the Lynx boot ROM", NULL, "Start Lynx cartridges through lynxboot.img from the system folder (needed for .lnx and .lyx games; .bll and .o programs run without it). The 5200 always needs 5200.rom; the 7800 starts its games as its BIOS would leave them, without one.",
+	{ "armatr_bios", "Use the Lynx boot ROM", NULL, "Start Lynx cartridges through lynxboot.img from the system folder (needed for .lnx and .lyx games; .bll and .o programs run without it). The 5200 always needs 5200.rom; the 7800 starts its games as its BIOS would leave them, without one.",
 		NULL, NULL, { { "enabled", NULL }, { "disabled", NULL }, { NULL, NULL } }, "enabled" },
-	{ "magatr_a26_left", "2600 left controller (restart)", NULL, "What is plugged into the 2600's left port. Auto goes by the game.",
+	{ "armatr_a26_left", "2600 left controller (restart)", NULL, "What is plugged into the 2600's left port. Auto goes by the game.",
 		NULL, NULL, { { "auto", "Auto" }, { "joystick", "Joystick" }, { "paddles", "Paddles" }, { "keypad", "Keypad" }, { "driving", "Driving controller" }, { "genesis", "Genesis pad" }, { NULL, NULL } }, "auto" },
-	{ "magatr_a26_right", "2600 right controller (restart)", NULL, "What is plugged into the 2600's right port. Auto goes by the game.",
+	{ "armatr_a26_right", "2600 right controller (restart)", NULL, "What is plugged into the 2600's right port. Auto goes by the game.",
 		NULL, NULL, { { "auto", "Auto" }, { "joystick", "Joystick" }, { "paddles", "Paddles" }, { "keypad", "Keypad" }, { "driving", "Driving controller" }, { "genesis", "Genesis pad" }, { NULL, NULL } }, "auto" },
-	{ "magatr_paddle", "2600 paddles", NULL, "Turning: the stick, D-pad and mouse turn the paddle while held or moved. Position: the stick's position is the knob's, end to end.",
+	{ "armatr_paddle", "2600 paddles", NULL, "Turning: the stick, D-pad and mouse turn the paddle while held or moved. Position: the stick's position is the knob's, end to end.",
 		NULL, NULL, { { "relative", "Turning" }, { "absolute", "Position" }, { NULL, NULL } }, "relative" },
-	{ "magatr_a8_machine", "Atari 8-bit computer (restart)", NULL, "The 800XL suits most games; the 130XE adds 64K of banked RAM; the 800 (OS-B) is for the few older games the XL's OS breaks. Needs ATARIXL.ROM, or ATARIOSB.ROM for the 800, in the system folder.",
+	{ "armatr_a8_machine", "Atari 8-bit computer (restart)", NULL, "The 800XL suits most games; the 130XE adds 64K of banked RAM; the 800 (OS-B) is for the few older games the XL's OS breaks. Needs ATARIXL.ROM, or ATARIOSB.ROM for the 800, in the system folder.",
 		NULL, NULL, { { "xl", "800XL (64K)" }, { "xe", "130XE (128K)" }, { "800", "800 (48K, OS-B)" }, { NULL, NULL } }, "xl" },
-	{ "magatr_a8_basic", "Atari 8-bit BASIC (restart)", NULL, "Auto turns BASIC on for a disk with DOS on it (its programs are mostly in BASIC) and off for a boot disk or a cartridge. Needs ATARIBAS.ROM.",
+	{ "armatr_a8_basic", "Atari 8-bit BASIC (restart)", NULL, "Auto turns BASIC on for a disk with DOS on it (its programs are mostly in BASIC) and off for a boot disk or a cartridge. Needs ATARIBAS.ROM.",
 		NULL, NULL, { { "auto", "Auto" }, { "on", "On" }, { "off", "Off" }, { NULL, NULL } }, "auto" },
-	{ "magatr_a52_chips", "5200 16K cartridge (restart)", NULL, "A 16K 5200 game is one chip or two 8K chips. Auto tells by its code.",
+	{ "armatr_a52_chips", "5200 16K cartridge (restart)", NULL, "A 16K 5200 game is one chip or two 8K chips. Auto tells by its code.",
 		NULL, NULL, { { "auto", "Auto" }, { "1", "One 16K chip" }, { "2", "Two 8K chips" }, { NULL, NULL } }, "auto" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
@@ -73,7 +73,7 @@ static struct retro_core_options_v2 options = { NULL, optionDefinitions };
 // The consoles ask for their options by their own names; "auto" is no value
 static const char* coreOption(const char* key) {
 	char name[64];
-	snprintf(name, sizeof(name), "magatr_%s", key);
+	snprintf(name, sizeof(name), "armatr_%s", key);
 	const char* value = optionValue(environ_cb, name);
 	return value && strcmp(value, "auto") ? value : NULL;
 }
@@ -133,8 +133,8 @@ unsigned retro_api_version(void) {
 
 void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
-	info->library_name = "magATR";
-	info->library_version = MAGATR_VERSION;
+	info->library_name = "armATR";
+	info->library_version = ARMATR_VERSION;
 	info->valid_extensions = "a26|bin|a52|a78|lnx|lyx|o|bll|atr|atx|xfd|car|rom|xex|cas";
 	info->need_fullpath = false;
 	info->block_extract = false;
@@ -284,10 +284,10 @@ static void loadBios(enum AtrRegion region) {
 	const char* names[3] = { NULL, NULL, NULL };
 	if (core->system == ATR_5200) {
 		names[0] = "5200.rom";
-	} else if (core->system == ATR_LYNX && !optionIs(environ_cb, "magatr_bios", "disabled")) {
+	} else if (core->system == ATR_LYNX && !optionIs(environ_cb, "armatr_bios", "disabled")) {
 		names[0] = "lynxboot.img";
 	} else if (core->system == ATR_800) {
-		names[0] = optionIs(environ_cb, "magatr_a8_machine", "800") ? "ATARIOSB.ROM" : "ATARIXL.ROM";
+		names[0] = optionIs(environ_cb, "armatr_a8_machine", "800") ? "ATARIOSB.ROM" : "ATARIXL.ROM";
 	}
 	const char* dir = NULL;
 	if (!names[0] || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) {
@@ -299,7 +299,7 @@ static void loadBios(enum AtrRegion region) {
 		bios = readFile(path, &biosSize);
 	}
 	if (!bios && core->system == ATR_5200) {
-		message("magATR: 5200.rom isn't in the system folder; games may not start");
+		message("armATR: 5200.rom isn't in the system folder; games may not start");
 	}
 	free(bios2);
 	bios2 = NULL;
@@ -408,13 +408,13 @@ static void addCheats(const char* code) {
 			address = (unsigned) strtoul(digits, NULL, 16);
 		} else {
 			if (log_cb) {
-				log_cb(RETRO_LOG_WARN, "magATR: cheat \"%s\" isn't address:value\n", part);
+				log_cb(RETRO_LOG_WARN, "armATR: cheat \"%s\" isn't address:value\n", part);
 			}
 			continue;
 		}
 		if (!addressed(address)) {
 			if (log_cb) {
-				log_cb(RETRO_LOG_WARN, "magATR: cheat address %04X isn't RAM\n", address);
+				log_cb(RETRO_LOG_WARN, "armATR: cheat address %04X isn't RAM\n", address);
 			}
 			continue;
 		}
@@ -487,10 +487,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 	memcpy(gameData, game->data, gameSize);
 	core = coreFor(path, gameData, gameSize, gameName);
 	if (!core) {
-		message("magATR: this file isn't a game for any console it runs");
+		message("armATR: this file isn't a game for any console it runs");
 		return false;
 	}
-	const char* r = optionValue(environ_cb, "magatr_region");
+	const char* r = optionValue(environ_cb, "armatr_region");
 	enum AtrRegion region = !r || !strcmp(r, "auto") ? ATR_REGION_AUTO : !strcmp(r, "pal") ? ATR_REGION_PAL
 		: !strcmp(r, "secam") ? ATR_REGION_SECAM : ATR_REGION_NTSC;
 	loadBios(region);
@@ -500,7 +500,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	console = core->create(&g, error, sizeof(error));
 	if (!console) {
 		char text[320];
-		snprintf(text, sizeof(text), "magATR: %s", error[0] ? error : "the game didn't load");
+		snprintf(text, sizeof(text), "armATR: %s", error[0] ? error : "the game didn't load");
 		message(text);
 		if (log_cb) {
 			log_cb(RETRO_LOG_ERROR, "%s\n", text);
@@ -510,7 +510,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return false;
 	}
 	if (log_cb) {
-		log_cb(RETRO_LOG_INFO, "magATR: %s, %s%s\n", core->name, gameName, bios ? " with its BIOS" : "");
+		log_cb(RETRO_LOG_INFO, "armATR: %s, %s%s\n", core->name, gameName, bios ? " with its BIOS" : "");
 	}
 	switches = 0;
 	memset(held, 0, sizeof(held));
@@ -615,7 +615,7 @@ static void read2600(struct AtrInput* in) {
 				// most of its throw doing nothing), and the mouse turns it as far as it moves.
 				int stickX = axis(player, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 				int x;
-				if (optionIs(environ_cb, "magatr_paddle", "absolute")) {
+				if (optionIs(environ_cb, "armatr_paddle", "absolute")) {
 					x = stickX;
 				} else {
 					int turn = stickX > -4096 && stickX < 4096 ? 0 : stickX / 48;

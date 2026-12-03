@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """a7800cmp.py <frames> <atrrun script> <game.a78>...: runs each game in atrrun and in A7800 (MAME,
 headless, driven by a Lua script made from the same input script) and scores their pictures at
-the frame as compare.py does. A7800 runs without the BIOS, as magATR does, and PAL games (header
+the frame as compare.py does. A7800 runs without the BIOS, as armATR does, and PAL games (header
 byte 57) on its PAL console. Games need an .a78 header: tools/mka78.py writes them for bare images.
 A7800 is MAME 0.2xx based; building it with a current GCC needs a few changes (docs/REFERENCES.md).
 
@@ -10,12 +10,12 @@ import os, subprocess, sys, tempfile, shutil
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
-sys.path.insert(0, os.path.expanduser('~/magATR/tools'))
+sys.path.insert(0, os.path.expanduser('~/armATR/tools'))
 import compare
 
 frames, script, games = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
-mame = os.environ.get('MAME', os.path.expanduser('~/magATR-refs/a7800/mame64'))
-atrrun = os.environ.get('ATRRUN', os.path.expanduser('~/magATR/build/atrrun'))
+mame = os.environ.get('MAME', os.path.expanduser('~/armATR-refs/a7800/mame64'))
+atrrun = os.environ.get('ATRRUN', os.path.expanduser('~/armATR/build/atrrun'))
 keep = os.environ.get('KEEP')
 
 PORT = {1: 'P1 Up', 2: 'P1 Down', 4: 'P1 Left', 8: 'P1 Right', 0x10: 'P1 Button 1', 0x20: 'P1 Button 2'}
