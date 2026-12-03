@@ -233,6 +233,8 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 			a->controller[1] = (enum A26Controller) k;
 		}
 	}
+	a->wanted[0] = a->controller[0];
+	a->wanted[1] = a->controller[1];
 	setRegion(a, pal);
 	for (int p = 0; p < 4; p++) {
 		a->input.port[p].gunX = a->input.port[p].gunY = -1;
@@ -371,8 +373,19 @@ static enum AtrDevice device(void* console, int port) {
 	return devices[a->controller[a->swapPorts ? port ^ 1 : port]];
 }
 
+static void plug(void* console, int port, int device) {
+	struct A26* a = console;
+	if (port < 0 || port > 1) {
+		return;
+	}
+	int jack = a->swapPorts ? port ^ 1 : port;
+	static const enum A26Controller kinds[] = { A26_JOYSTICK, A26_PADDLES, A26_KEYPAD, A26_DRIVING, A26_GENESIS };
+	a->controller[jack] = device >= 0 && device <= ATR_GENESIS ? kinds[device] : a->wanted[jack];
+	updateInput(a);
+}
+
 const struct AtrCore a26Core = {
 	.system = ATR_2600, .name = "Atari 2600", .create = create, .destroy = destroy, .reset = reset, .run = run,
 	.video = video, .audio = audio, .fps = fps, .stateSize = stateSize, .stateSave = stateSave,
-	.stateLoad = stateLoad, .memory = memory, .device = device,
+	.stateLoad = stateLoad, .memory = memory, .device = device, .plug = plug,
 };

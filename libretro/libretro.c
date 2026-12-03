@@ -41,6 +41,12 @@ static uint32_t switches;
 // Where each player's 2600 paddle is turned to
 static int paddle[4];
 
+// RetroArch's device per port: the RetroPad leaves the game's own choice; the rest plug a 2600
+// controller into that jack
+enum { DEVICE_JOYSTICK, DEVICE_PADDLES, DEVICE_KEYPAD, DEVICE_DRIVING, DEVICE_GENESIS, DEVICE_KINDS };
+#define DEVICE(n) RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, (n))
+static unsigned portDevice[2] = { RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD };
+
 static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armatr_region", "Region", NULL, "The TV standard. Auto goes by the file's name and header, and on the 2600 by how many lines the game draws.",
 		NULL, NULL, { { "auto", "Auto" }, { "ntsc", "NTSC" }, { "pal", "PAL" }, { "secam", "SECAM (2600)" }, { NULL, NULL } }, "auto" },
@@ -75,6 +81,19 @@ void retro_set_environment(retro_environment_t cb) {
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
 	optionsGive(cb, &options);
+	static const struct retro_controller_description kinds[] = {
+		{ "RetroPad (what the game wants)", RETRO_DEVICE_JOYPAD },
+		{ "2600 joystick", DEVICE(DEVICE_JOYSTICK) },
+		{ "2600 paddles", DEVICE(DEVICE_PADDLES) },
+		{ "2600 keypad", DEVICE(DEVICE_KEYPAD) },
+		{ "2600 driving controller", DEVICE(DEVICE_DRIVING) },
+		{ "2600 Genesis pad", DEVICE(DEVICE_GENESIS) },
+	};
+	static const struct retro_controller_description pad[] = { { "RetroPad", RETRO_DEVICE_JOYPAD } };
+	static const struct retro_controller_info info[] = {
+		{ kinds, 6 }, { kinds, 6 }, { pad, 1 }, { pad, 1 }, { NULL, 0 },
+	};
+	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) info);
 }
 
 void retro_set_video_refresh(retro_video_refresh_t cb) {
@@ -146,7 +165,25 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	lastAspect = v.aspect;
 }
 
+
+static void plugPorts(void) {
+	if (!console || !core->plug) {
+		return;
+	}
+	for (int port = 0; port < 2; port++) {
+		int kind = -1;
+		for (int k = 0; k < DEVICE_KINDS; k++) {
+			kind = portDevice[port] == (unsigned) DEVICE(k) ? k : kind;
+		}
+		core->plug(console, port, kind);
+	}
+}
+
 void retro_set_controller_port_device(unsigned port, unsigned device) {
+	if (port < 2) {
+		portDevice[port] = device;
+		plugPorts();
+	}
 }
 
 void retro_reset(void) {
@@ -258,6 +295,127 @@ static void loadBios(enum AtrRegion region) {
 	}
 }
 
+// Where the console's memory sits in the CPU's address space, as RetroAchievements and the
+// frontend's cheat search read it (rcheevos' console tables give the layout each expects)
+static struct retro_memory_descriptor descriptors[8];
+static unsigned descriptorCount;
+
+static void describe(uint8_t* ptr, size_t offset, size_t start, size_t length) {
+	if (ptr && descriptorCount < 8) {
+		descriptors[descriptorCount++] = (struct retro_memory_descriptor) { .flags = RETRO_MEMDESC_SYSTEM_RAM,
+			.ptr = ptr, .offset = offset, .start = start, .len = length };
+	}
+}
+
+static void describeMemory(void) {
+	descriptorCount = 0;
+	size_t size = 0, cartSize = 0;
+	uint8_t* ram = core->memory ? core->memory(console, ATR_MEMORY_RAM, &size) : NULL;
+	uint8_t* cart = core->memory ? core->memory(console, ATR_MEMORY_CART_RAM, &cartSize) : NULL;
+	switch (core->system) {
+	case ATR_2600:
+		// The RIOT's 128 bytes at $80
+		describe(ram, 0, 0x80, size);
+		break;
+	case ATR_7800:
+		// $1800-$27FF; pages zero and one ($40-$FF, $140-$1FF) are $2040 and $2140, and $2800 is
+		// $2000 again
+		describe(ram, 0, 0x1800, 0x1000);
+		describe(ram, 0x840, 0x40, 0xC0);
+		describe(ram, 0x940, 0x140, 0xC0);
+		describe(ram, 0x800, 0x2800, 0x800);
+		if (cart && cartSize == 0x2000) {
+			describe(cart, 0, 0x4000, 0x2000);
+			describe(cart, 0, 0x6000, 0x2000);
+		} else if (cart) {
+			describe(cart, 0, 0x4000, cartSize);
+		}
+		break;
+	case ATR_LYNX:
+		// All of RAM up to the hardware's pages
+		describe(ram, 0, 0, size < 0xFC00 ? size : 0xFC00);
+		break;
+	default:
+		describe(ram, 0, 0, size);
+		break;
+	}
+	struct retro_memory_map map = { descriptors, descriptorCount };
+	environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+	bool achievements = core->system != ATR_5200;
+	environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+}
+
+// The byte at a CPU address, if it is RAM
+static uint8_t* addressed(unsigned address) {
+	for (unsigned i = 0; i < descriptorCount; i++) {
+		const struct retro_memory_descriptor* d = &descriptors[i];
+		if (address >= d->start && address < d->start + d->len) {
+			return (uint8_t*) d->ptr + d->offset + (address - d->start);
+		}
+	}
+	return NULL;
+}
+
+// Cheats: codes of "address:value" (hex; "address value", "addressvalue" with six digits, and
+// several joined by "+" too), each value written to RAM every frame, as on a Game Genie-less
+// console a RAM cheat is
+enum { CHEATS_MOST = 256 };
+static struct {
+	uint16_t address;
+	uint8_t value;
+} cheats[CHEATS_MOST];
+static int cheatCount;
+
+static void addCheats(const char* code) {
+	char text[512];
+	snprintf(text, sizeof(text), "%s", code);
+	for (char* part = strtok(text, "+,;"); part && cheatCount < CHEATS_MOST; part = strtok(NULL, "+,;")) {
+		char digits[16];
+		int n = 0;
+		for (char* c = part; *c && n < 15; c++) {
+			if (isxdigit((unsigned char) *c)) {
+				digits[n++] = *c;
+			} else if (n && (*c == ':' || *c == ' ' || *c == '=' || *c == '-')) {
+				digits[n++] = ':';
+			}
+		}
+		digits[n] = 0;
+		unsigned address, value;
+		char* colon = strchr(digits, ':');
+		if (colon) {
+			*colon = 0;
+			address = (unsigned) strtoul(digits, NULL, 16);
+			value = (unsigned) strtoul(colon + 1, NULL, 16);
+		} else if (n == 6) {
+			value = (unsigned) strtoul(digits + 4, NULL, 16);
+			digits[4] = 0;
+			address = (unsigned) strtoul(digits, NULL, 16);
+		} else {
+			if (log_cb) {
+				log_cb(RETRO_LOG_WARN, "armATR: cheat \"%s\" isn't address:value\n", part);
+			}
+			continue;
+		}
+		if (!addressed(address)) {
+			if (log_cb) {
+				log_cb(RETRO_LOG_WARN, "armATR: cheat address %04X isn't RAM\n", address);
+			}
+			continue;
+		}
+		cheats[cheatCount].address = (uint16_t) address;
+		cheats[cheatCount++].value = (uint8_t) value;
+	}
+}
+
+static void applyCheats(void) {
+	for (int i = 0; i < cheatCount; i++) {
+		uint8_t* byte = addressed(cheats[i].address);
+		if (byte) {
+			*byte = cheats[i].value;
+		}
+	}
+}
+
 static void describeInput(void) {
 #define D(port, id, text) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_##id, text }
 #define PAD(port) D(port, UP, "Up"), D(port, DOWN, "Down"), D(port, LEFT, "Left"), D(port, RIGHT, "Right")
@@ -337,6 +495,9 @@ bool retro_load_game(const struct retro_game_info* game) {
 	memset(held, 0, sizeof(held));
 	memset(paddle, 0, sizeof(paddle));
 	describeInput();
+	describeMemory();
+	cheatCount = 0;
+	plugPorts();
 	return true;
 }
 
@@ -528,6 +689,7 @@ void retro_run(void) {
 	case ATR_7800: read7800(&in); break;
 	default: readLynx(&in); break;
 	}
+	applyCheats();
 	core->run(console, &in);
 
 	// A 2600 game settles its frame rate and height after a few frames, and a Lynx game sets its own
@@ -568,9 +730,13 @@ bool retro_unserialize(const void* data, size_t size) {
 }
 
 void retro_cheat_reset(void) {
+	cheatCount = 0;
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* code) {
+	if (enabled && code && console) {
+		addCheats(code);
+	}
 }
 
 static uint8_t* memoryFor(unsigned id, size_t* size) {

@@ -50,6 +50,11 @@ there, unless the "Use the BIOS" option is off).
   - 2600 right keypad: `8 9 0 / I O P / K L ; / , . /`.
   - 5200 keypad: `1`-`0`, with `-` for `*` and `=` for `#`. F4 is Start and F3 is Pause.
 - **Options:** the region, the 2600 controllers (auto by the game) and the 5200 16K chip layout.
+  RetroArch's port device menu can also plug a 2600 joystick, paddles, keypad, driving controller
+  or Genesis pad into either jack while a game runs.
+- **Achievements and cheats:** the core gives RetroArch each console's memory map, in the layout
+  RetroAchievements expects for the 2600, 7800 and Lynx (it has no 5200 set). Cheat codes are RAM
+  writes: `address:value` in hex (`00D5:99`), several joined with `+`.
 
 `tools/corecheck.py` runs games in the core and in `atrrun` and compares their last frames: all
 1,292 games in the library above give the same frame both ways.

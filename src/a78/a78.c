@@ -998,6 +998,11 @@ static bool stateLoad(void* console, const uint8_t* data, size_t size) {
 
 static uint8_t* memory(void* console, enum AtrMemory which, size_t* size) {
 	struct A78* a = console;
+	if (which == ATR_MEMORY_CART_RAM) {
+		// What shows at $4000-$7FFF
+		*size = a->cart.ramSize > 0x4000 ? 0x4000 : a->cart.ramSize;
+		return *size ? a->cart.ram : NULL;
+	}
 	if (which != ATR_MEMORY_RAM) {
 		return NULL;
 	}

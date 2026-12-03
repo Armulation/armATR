@@ -127,6 +127,8 @@ struct A26 {
 	bool lastWrite, wsync;
 	struct AtrInput input;
 	enum A26Controller controller[2];
+	// What the game wants plugged in, by its code, its facts and the options
+	enum A26Controller wanted[2];
 	bool swapPorts, swapPaddles;
 	// The console switches a game is known to want (added to the player's)
 	uint32_t knownSwitches;

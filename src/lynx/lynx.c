@@ -1360,6 +1360,9 @@ static uint8_t* memory(void* console, enum AtrMemory which, size_t* size) {
 		*size = (size_t) 2 << l->eepromBits;
 		return (uint8_t*) l->eeprom;
 	}
+	if (which != ATR_MEMORY_RAM) {
+		return NULL;
+	}
 	*size = sizeof(l->ram);
 	return l->ram;
 }

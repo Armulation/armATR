@@ -13,7 +13,8 @@
 
 // retrorun <core.so> <game> <frames> [--ppm-every n prefix] [--ppm-range a b prefix]
 //          [--input file] [--system dir]
-//          [--option key=value]...
+//          [--option key=value]... [--cheat code]...
+//          [--device port id]...
 // Runs a game in any libretro core, headless, and writes its frames as pictures: the reference
 // emulators' side of the comparisons. The input file's lines are "frame port bits" with bits a
 // hex mask of libretro's joypad buttons (bit 0 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left,
@@ -22,6 +23,10 @@
 static unsigned width, height, format = RETRO_PIXEL_FORMAT_0RGB1555;
 static uint32_t* frame;
 static uint32_t pads[4];
+static const char* cheatCodes[16];
+static int cheatCount;
+static unsigned devices[4][2];
+static int deviceCount;
 // The left analog stick's x and y per port
 static int16_t sticks[4][2];
 static const char* systemDir = ".";
@@ -138,6 +143,11 @@ int main(int argc, char** argv) {
 			inputPath = argv[++i];
 		} else if (!strcmp(argv[i], "--system") && i + 1 < argc) {
 			systemDir = argv[++i];
+		} else if (!strcmp(argv[i], "--device") && i + 2 < argc && deviceCount < 4) {
+			devices[deviceCount][0] = (unsigned) atoi(argv[++i]);
+			devices[deviceCount++][1] = (unsigned) strtoul(argv[++i], NULL, 0);
+		} else if (!strcmp(argv[i], "--cheat") && i + 1 < argc && cheatCount < 16) {
+			cheatCodes[cheatCount++] = argv[++i];
 		} else if (!strcmp(argv[i], "--option") && i + 1 < argc && optionCount < 64) {
 			char* equals = strchr(argv[++i], '=');
 			if (equals) {
@@ -191,6 +201,18 @@ int main(int argc, char** argv) {
 	if (!p_retro_load_game(&game)) {
 		fprintf(stderr, "%s: the core didn't load it\n", argv[2]);
 		return 1;
+	}
+	if (deviceCount) {
+		SYMBOL(retro_set_controller_port_device)
+		for (int i = 0; i < deviceCount; i++) {
+			p_retro_set_controller_port_device(devices[i][0], devices[i][1]);
+		}
+	}
+	if (cheatCount) {
+		SYMBOL(retro_cheat_set)
+		for (int i = 0; i < cheatCount; i++) {
+			p_retro_cheat_set(i, true, cheatCodes[i]);
+		}
 	}
 	struct {
 		long frame;
