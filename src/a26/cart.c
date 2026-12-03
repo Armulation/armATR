@@ -282,7 +282,7 @@ void a26CartReset(struct A26* a) {
 			bank = last / 4096;
 			break;
 		}
-		setBank(c, bank);
+		setBank(c, c->startBank ? c->startBank - 1u : bank);
 		break;
 	}
 	}
@@ -539,7 +539,7 @@ bool a26CartLoad(struct A26* a, const uint8_t* rom, size_t size, const char* nam
 	// how it is played
 	static const struct {
 		uint8_t md5[16];
-		uint8_t board, superchip, left, right, swapPorts, swapPaddles, leftPro, rightPro, bw;
+		uint8_t board, superchip, left, right, swapPorts, swapPaddles, leftPro, rightPro, bw, startBank, palColors;
 	} games[] = {
 #include "games.inc"
 	};
@@ -562,6 +562,8 @@ bool a26CartLoad(struct A26* a, const uint8_t* rom, size_t size, const char* nam
 		if (games[i].right) {
 			a->controller[1] = (enum A26Controller) games[i].right;
 		}
+		c->startBank = games[i].startBank;
+		a->knownPal = games[i].palColors;
 		a->swapPorts = games[i].swapPorts;
 		a->swapPaddles = games[i].swapPaddles;
 		a->knownSwitches = (games[i].leftPro ? A26_LEFT_PRO : 0) | (games[i].rightPro ? A26_RIGHT_PRO : 0)

@@ -69,6 +69,7 @@ struct Tia {
 	uint8_t colup[2], colupf, colubk;
 	uint16_t collisions;
 	bool vsync, vblank, dump, latch;
+	uint8_t vsyncLines;
 	// Writes waiting their few clocks to take effect
 	struct {
 		uint8_t reg, value;
@@ -92,6 +93,8 @@ struct A26Cart {
 	uint32_t slice[4];
 	uint16_t bank;
 	bool superchip, ramOn;
+	// A start bank the game is known to need, plus one (0 for the board's own)
+	uint8_t startBank;
 	uint8_t ramPage;
 	// FE: the access after one to $01FE picks the bank
 	bool feArmed;
@@ -126,6 +129,7 @@ struct A26 {
 	bool swapPorts, swapPaddles;
 	// The console switches a game is known to want (added to the player's)
 	uint32_t knownSwitches;
+	bool knownPal;
 	// The driving controllers' positions, in quarter turns of their wheel's code
 	int32_t wheel[2];
 	bool pal, palColors;

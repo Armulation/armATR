@@ -20,7 +20,8 @@ for line in open(sys.argv[1]):
     f = re.findall(r'"((?:[^"\\]|\\.)*)"', line)
     if len(f) < 30:
         continue
-    md5, name, board, ldiff, rdiff, tv, swap = f[0], f[3], f[8], f[11], f[12], f[13], f[14]
+    md5, name, startBank, board, ldiff, rdiff, tv, swap = f[0], f[3], f[7], f[8], f[11], f[12], f[13], f[14]
+    display = f[25]
     left, right, swapPaddles = f[15], f[18], f[21]
     flags = []
     if board in BOARDS:
@@ -31,6 +32,10 @@ for line in open(sys.argv[1]):
         flags.append(f'.left = {CONTROLLERS[left]}')
     if right in CONTROLLERS and CONTROLLERS[right]:
         flags.append(f'.right = {CONTROLLERS[right]}')
+    if startBank.isdigit():
+        flags.append(f'.startBank = {int(startBank) + 1}')
+    if display in ('PAL', 'PAL60'):
+        flags.append('.palColors = 1')
     if swap == 'YES':
         flags.append('.swapPorts = 1')
     if swapPaddles == 'YES':

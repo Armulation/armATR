@@ -364,6 +364,11 @@ static void nextLine(struct A26* a) {
 			t->grpNew[0], t->grpOld[0], t->p[0].counter, t->grpNew[1], t->p[1].counter, t->colup[0], t->colup[1], t->colupf, t->colubk);
 	}
 #endif
+	if (t->vsync && ++t->vsyncLines == 2 && t->line >= 30) {
+		frameEnd(a);
+		t->line = 0;
+		return;
+	}
 	if (++t->line >= A26_MAX_LINES) {
 		// No VSYNC in sight: the television would roll, and the frame ends here
 		frameEnd(a);
@@ -645,15 +650,12 @@ void tiaWrite(struct A26* a, uint16_t address, uint8_t value) {
 	static const uint8_t widths[4] = { 1, 2, 4, 8 };
 	uint8_t reg = address & 0x3F;
 	switch (reg) {
-	case VSYNC: {
-		bool on = value & 2;
-		// A new frame starts as VSYNC comes on (ignoring a second pulse right after the first)
-		if (on && !t->vsync && t->line >= 30) {
-			frameEnd(a);
-		}
-		t->vsync = on;
+	case VSYNC:
+		// A television takes VSYNC as the start of a frame once it has lasted two scan lines; a
+		// shorter pulse leaves it running on (see nextLine)
+		t->vsync = value & 2;
+		t->vsyncLines = 0;
 		break;
-	}
 	case VBLANK:
 		if ((value & 0x80) && !t->dump) {
 			t->dump = true;

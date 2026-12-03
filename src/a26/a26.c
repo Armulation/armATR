@@ -118,7 +118,7 @@ static void makePalette(struct A26* a) {
 static void setRegion(struct A26* a, bool pal) {
 	a->pal = pal;
 	// The picture: from a few lines above where games start drawing to where they stop
-	a->firstLine = pal ? 44 : 32;
+	a->firstLine = pal ? 42 : 30;
 	a->height = pal ? 250 : 210;
 	makePalette(a);
 }
@@ -220,7 +220,7 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 		&& (nameHas(game->name, "(europe") || nameHas(game->name, "(pal") || nameHas(game->name, "(france")
 			|| nameHas(game->name, "(germany") || nameHas(game->name, "(australia") || nameHas(game->name, "(spain")
 			|| nameHas(game->name, "(italy") || nameHas(game->name, "(uk")));
-	a->palColors = pal;
+	a->palColors = pal || a->knownPal;
 	a->detect = game->region == ATR_REGION_AUTO ? 40 : 0;
 	const char* left = game->option ? game->option("a26_left") : NULL;
 	const char* right = game->option ? game->option("a26_right") : NULL;
