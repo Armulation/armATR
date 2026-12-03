@@ -1,0 +1,50 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARMATR_POKEY_H
+#define ARMATR_POKEY_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+// POKEY: four sound channels clocked from the 1.79 MHz machine cycle through dividers and
+// polynomial counters, eight pot inputs, a keyboard scanner, timers with interrupts and the random
+// number register. The 5200 has one; some 7800 cartridges carry one for sound.
+
+struct Pokey {
+	uint8_t audf[4], audc[4], audctl, skctl, irqen, irqst;
+	// The polynomial counters' shift registers
+	uint32_t poly17;
+	uint16_t poly9;
+	uint8_t poly5, poly4;
+	// The 64 kHz and 15 kHz dividers, and each channel's counter and output flip-flops
+	uint8_t div64, div15;
+	int32_t counter[4];
+	bool output[4], highpass[2];
+	// The pots: the console gives each one's position as the scan line count it stops at (0-228)
+	uint8_t pot[8], potCount[8], allpot;
+	bool scanning;
+	uint16_t scanCycles;
+	// The keyboard: the console sets the code and whether a key is down (and shift, break)
+	uint8_t kbcode;
+	bool keyDown, shiftDown;
+	uint8_t serin;
+	// Cycles until the serial output register empties, 0 when idle
+	uint16_t serial;
+	// The mixed output, 0 to 60
+	int level;
+};
+
+void pokeyReset(struct Pokey* p);
+// One machine cycle
+void pokeyClock(struct Pokey* p);
+uint8_t pokeyRead(struct Pokey* p, uint16_t address);
+void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value);
+// A key going down (with its code) or up; a key press raises the keyboard interrupt
+void pokeyKey(struct Pokey* p, bool down, uint8_t code);
+void pokeyBreak(struct Pokey* p);
+static inline bool pokeyIrq(const struct Pokey* p) {
+	return (uint8_t) ~p->irqst & p->irqen;
+}
+
+#endif

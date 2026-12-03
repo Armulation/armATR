@@ -1,0 +1,68 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARMATR_A78_H
+#define ARMATR_A78_H
+
+#include "atr.h"
+#include "common/blip.h"
+#include "common/pokey.h"
+#include "common/riot.h"
+#include "common/tiasound.h"
+#include "cpu/m6502.h"
+
+// AtrPort.buttons for a ProLine joystick: FIRE_1 is its left button, FIRE_2 its right
+enum { A78_UP = 1, A78_DOWN = 2, A78_LEFT = 4, A78_RIGHT = 8, A78_FIRE_1 = 16, A78_FIRE_2 = 32 };
+// AtrInput.console
+enum { A78_RESET = 1, A78_SELECT = 2, A78_PAUSE = 4, A78_LEFT_A = 8, A78_RIGHT_A = 16 };
+
+enum { A78_WIDTH = 320, A78_FIRST_LINE = 16, A78_MAX_HEIGHT = 292, A78_UNMAPPED = 0xFFFFFFFFu };
+
+enum A78Kind { A78_FLAT, A78_SUPERGAME, A78_ABSOLUTE, A78_ACTIVISION };
+
+struct Maria {
+	// Colour registers by palette and colour; entry 0 is the background
+	uint8_t palette[32];
+	uint16_t dpp, dll, dl, charbase;
+	uint8_t offset, holey, readMode;
+	bool nmi, dmaOn, colorKill, twoByteChars, kangaroo, writeMode, vblank;
+	// The line being built and the one being shown: 160 cells of palette and colour
+	uint8_t lineRam[2][160];
+	uint8_t active;
+};
+
+struct A78Cart {
+	const uint8_t* rom;
+	uint32_t size;
+	unsigned type;
+	enum A78Kind kind;
+	bool romAt4000, bank6At4000, mirrorRam;
+	uint32_t ramSize;
+	uint16_t pokeyAt;
+	// The ROM offset at each 8K from $4000
+	uint32_t map[6];
+	uint8_t ram[0x4000];
+};
+
+struct A78 {
+	struct M6502 cpu;
+	struct Riot riot;
+	struct TiaSound tia;
+	struct Pokey pokey;
+	struct Maria maria;
+	struct A78Cart cart;
+	// $1800-$27FF; pages zero and one are its second half's first two pages
+	uint8_t ram[0x1000];
+	uint8_t bus;
+	int line, lineClock, cycleClocks, lines, height;
+	uint8_t soundStep;
+	bool dmaDone, wsync, frameDone, pal;
+	int soundLevel;
+	struct AtrInput input;
+	uint32_t colors[256];
+	uint32_t pixels[A78_WIDTH * A78_MAX_HEIGHT];
+	struct Blip blip;
+	uint8_t* rom;
+};
+
+#endif

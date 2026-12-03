@@ -1,0 +1,236 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "pokey.h"
+
+#include <string.h>
+
+enum { AUDCTL_POLY9 = 0x80, AUDCTL_CH1_FAST = 0x40, AUDCTL_CH3_FAST = 0x20, AUDCTL_JOIN_12 = 0x10,
+	AUDCTL_JOIN_34 = 0x08, AUDCTL_HP1 = 0x04, AUDCTL_HP2 = 0x02, AUDCTL_15KHZ = 0x01 };
+
+void pokeyReset(struct Pokey* p) {
+	uint8_t pot[8];
+	memcpy(pot, p->pot, sizeof(pot));
+	memset(p, 0, sizeof(*p));
+	memcpy(p->pot, pot, sizeof(pot));
+	p->poly17 = 0x1FFFF;
+	p->poly9 = 0x1FF;
+	p->poly5 = 0x1F;
+	p->poly4 = 0x0F;
+	p->irqst = 0xFF;
+	p->skctl = 3;
+	p->allpot = 0xFF;
+}
+
+static void mix(struct Pokey* p) {
+	int level = 0;
+	for (int i = 0; i < 4; i++) {
+		bool on = p->output[i];
+		if (i < 2 && (p->audctl & (i ? AUDCTL_HP2 : AUDCTL_HP1))) {
+			on ^= p->highpass[i];
+		}
+		if ((p->audc[i] & 0x10) || on) {
+			level += p->audc[i] & 15;
+		}
+	}
+	p->level = level;
+}
+
+// A channel's counter ran out: its output takes the next state its distortion allows, and it may
+// raise a timer interrupt or latch a high-pass filter
+static void pulse(struct Pokey* p, int i) {
+	uint8_t c = p->audc[i];
+	if ((c & 0x80) || (p->poly5 & 1)) {
+		if (c & 0x20) {
+			p->output[i] = !p->output[i];
+		} else if (c & 0x40) {
+			p->output[i] = p->poly4 & 1;
+		} else {
+			p->output[i] = p->audctl & AUDCTL_POLY9 ? p->poly9 & 1 : p->poly17 & 1;
+		}
+	}
+	if (i == 2) {
+		p->highpass[0] = p->output[0];
+	} else if (i == 3) {
+		p->highpass[1] = p->output[1];
+	}
+	static const uint8_t irq[4] = { 0x01, 0x02, 0x00, 0x04 };
+	if (irq[i] & p->irqen) {
+		p->irqst &= ~irq[i];
+	}
+}
+
+static void reload(struct Pokey* p, int i) {
+	// A channel on the base clock counts AUDF+1 of its ticks; on the machine clock AUDF+4 cycles,
+	// or AUDF+7 for a joined pair
+	bool fast = i == 0 ? p->audctl & AUDCTL_CH1_FAST : i == 2 ? p->audctl & AUDCTL_CH3_FAST : false;
+	if (i == 1 && (p->audctl & AUDCTL_JOIN_12)) {
+		p->counter[1] = (p->audf[1] << 8 | p->audf[0]) + (p->audctl & AUDCTL_CH1_FAST ? 7 : 1);
+	} else if (i == 3 && (p->audctl & AUDCTL_JOIN_34)) {
+		p->counter[3] = (p->audf[3] << 8 | p->audf[2]) + (p->audctl & AUDCTL_CH3_FAST ? 7 : 1);
+	} else {
+		p->counter[i] = p->audf[i] + (fast ? 4 : 1);
+	}
+}
+
+void pokeyClock(struct Pokey* p) {
+	if ((p->skctl & 3) == 0) {
+		// Held in reset: the counters and polynomials stand still
+		return;
+	}
+	p->poly4 = p->poly4 >> 1 | ((p->poly4 ^ p->poly4 >> 1) & 1) << 3;
+	p->poly5 = p->poly5 >> 1 | ((p->poly5 ^ p->poly5 >> 2) & 1) << 4;
+	p->poly9 = p->poly9 >> 1 | ((p->poly9 ^ p->poly9 >> 5) & 1) << 8;
+	p->poly17 = p->poly17 >> 1 | ((p->poly17 ^ p->poly17 >> 5) & 1) << 16;
+	bool base;
+	if (++p->div64 >= 28) {
+		p->div64 = 0;
+	}
+	if (++p->div15 >= 114) {
+		p->div15 = 0;
+	}
+	base = p->audctl & AUDCTL_15KHZ ? !p->div15 : !p->div64;
+	bool changed = false;
+	for (int pair = 0; pair < 4; pair += 2) {
+		bool joined = p->audctl & (pair ? AUDCTL_JOIN_34 : AUDCTL_JOIN_12);
+		bool fast = p->audctl & (pair ? AUDCTL_CH3_FAST : AUDCTL_CH1_FAST);
+		if (joined) {
+			// The pair counts as one 16-bit channel on the first's clock; the first still pulses
+			// each time its low byte runs out
+			if (fast || base) {
+				if (--p->counter[pair + 1] <= 0) {
+					reload(p, pair + 1);
+					pulse(p, pair);
+					pulse(p, pair + 1);
+					changed = true;
+				}
+			}
+		} else {
+			if ((fast || base) && --p->counter[pair] <= 0) {
+				reload(p, pair);
+				pulse(p, pair);
+				changed = true;
+			}
+			if (base && --p->counter[pair + 1] <= 0) {
+				reload(p, pair + 1);
+				pulse(p, pair + 1);
+				changed = true;
+			}
+		}
+	}
+	if (changed) {
+		mix(p);
+	}
+	if (p->scanning && ++p->scanCycles >= (p->skctl & 4 ? 1 : 114)) {
+		// The pot counters count scan lines (or cycles, in the fast scan) until each capacitor
+		// has charged
+		p->scanCycles = 0;
+		bool any = false;
+		for (int i = 0; i < 8; i++) {
+			if (p->allpot >> i & 1) {
+				if (p->potCount[i] >= p->pot[i] || p->potCount[i] >= 228) {
+					p->allpot &= ~(1 << i);
+				} else {
+					p->potCount[i]++;
+					any = true;
+				}
+			}
+		}
+		p->scanning = any;
+	}
+	if (p->serial && !--p->serial) {
+		// The byte has gone out: output needed, then transmission complete
+		if (p->irqen & 0x10) {
+			p->irqst &= ~0x10;
+		}
+		p->irqst &= ~0x08;
+	}
+}
+
+uint8_t pokeyRead(struct Pokey* p, uint16_t address) {
+	switch (address & 15) {
+	case 8:
+		return p->allpot;
+	case 9:
+		return p->kbcode;
+	case 10:
+		// RANDOM: the high bits of the 17-bit (or 9-bit) counter
+		return p->audctl & AUDCTL_POLY9 ? (uint8_t) p->poly9 : (uint8_t) (p->poly17 >> 9);
+	case 13:
+		return p->serin;
+	case 14:
+		// With an interrupt disabled its status bit reads set, bar transmission complete
+		return p->irqst | (uint8_t) ~(p->irqen | 0x08);
+	case 15:
+		return 0xF3 | (p->keyDown ? 0 : 4) | (p->shiftDown ? 0 : 8);
+	default:
+		return address & 8 ? 0xFF : p->potCount[address & 7];
+	}
+}
+
+void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value) {
+	switch (address & 15) {
+	case 0:
+	case 2:
+	case 4:
+	case 6:
+		p->audf[(address & 15) >> 1] = value;
+		break;
+	case 1:
+	case 3:
+	case 5:
+	case 7:
+		p->audc[(address & 15) >> 1] = value;
+		mix(p);
+		break;
+	case 8:
+		p->audctl = value;
+		mix(p);
+		break;
+	case 9:
+		// STIMER: every counter restarts
+		for (int i = 0; i < 4; i++) {
+			reload(p, i);
+		}
+		break;
+	case 10:
+		p->skctl |= 0;
+		break;
+	case 11:
+		// POTGO: the capacitors are dumped and the scan starts
+		memset(p->potCount, 0, sizeof(p->potCount));
+		p->allpot = 0xFF;
+		p->scanning = true;
+		p->scanCycles = 0;
+		break;
+	case 13:
+		// A byte to send: games use the interrupts it brings as timers
+		p->serial = 10 * 28 * (p->audf[3] + 1);
+		p->irqst |= 0x18;
+		break;
+	case 14:
+		p->irqen = value;
+		// Disabling an interrupt clears its status
+		p->irqst |= (uint8_t) ~value & 0xF7;
+		break;
+	case 15:
+		p->skctl = value;
+		break;
+	}
+}
+
+void pokeyKey(struct Pokey* p, bool down, uint8_t code) {
+	if (down && !p->keyDown) {
+		p->kbcode = code;
+		if (p->irqen & 0x40) {
+			p->irqst &= ~0x40;
+		}
+	}
+	p->keyDown = down;
+}
+
+void pokeyBreak(struct Pokey* p) {
+	if (p->irqen & 0x80) {
+		p->irqst &= ~0x80;
+	}
+}
