@@ -53,6 +53,10 @@ struct AtrVideo {
 
 enum AtrMemory { ATR_MEMORY_RAM, ATR_MEMORY_SAVE };
 
+// What is plugged into a controller port (AtrInput.port's numbering), so a frontend knows how to
+// fill it: a paddle pair takes two players on one port, x and y
+enum AtrDevice { ATR_JOYSTICK, ATR_PADDLES, ATR_KEYPAD, ATR_DRIVING, ATR_GENESIS };
+
 enum { ATR_SAMPLE_RATE = 48000 };
 
 struct AtrCore {
@@ -76,6 +80,8 @@ struct AtrCore {
 	bool (*stateLoad)(void* console, const uint8_t* data, size_t size);
 	// The console's RAM (for cheats and achievements) or the cartridge's save memory; NULL if none
 	uint8_t* (*memory)(void* console, enum AtrMemory which, size_t* size);
+	// What the game has plugged into a port; NULL when every port is the console's own controller
+	enum AtrDevice (*device)(void* console, int port);
 };
 
 extern const struct AtrCore a26Core, a52Core, a78Core, lynxCore;

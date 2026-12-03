@@ -36,3 +36,10 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../armNES/shared/libretro/libretro.h)
 	target_link_libraries(retrorun dl)
 	target_compile_options(retrorun PRIVATE -Wno-unused-parameter)
 endif()
+
+# The libretro core, with the Armulators pieces it uses (libretro.h, core options) copied into shared/
+add_library(armatr_libretro SHARED libretro/libretro.c shared/libretro/options.c)
+target_include_directories(armatr_libretro PRIVATE shared/libretro)
+target_link_libraries(armatr_libretro armatr)
+set_target_properties(armatr_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
+target_link_options(armatr_libretro PRIVATE -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/shared/libretro/link.T -Wl,--no-undefined)

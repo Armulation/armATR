@@ -711,6 +711,24 @@ static uint8_t suzyRead(struct Lynx* l, uint8_t at) {
 		return (l->mathWarning ? 0x40 : 0) | (l->mathCarry ? 0x20 : 0) | (l->sprsys & 0x18) | (l->unsafe ? 4 : 0);
 	case 0xB0: {
 		uint32_t b = l->input.port[0].buttons;
+		// A game drawn sideways is played with the Lynx held sideways, so the pad turns with the
+		// picture: up on the turned picture is a direction along the Lynx's own screen
+		if (l->rotation == 1 || l->rotation == 2) {
+			bool left = l->rotation == 1;
+			uint32_t d = b & 15;
+			b &= ~15u;
+			b |= d & LYNX_UP ? (left ? LYNX_RIGHT : LYNX_LEFT) : 0;
+			b |= d & LYNX_DOWN ? (left ? LYNX_LEFT : LYNX_RIGHT) : 0;
+			b |= d & LYNX_LEFT ? (left ? LYNX_UP : LYNX_DOWN) : 0;
+			b |= d & LYNX_RIGHT ? (left ? LYNX_DOWN : LYNX_UP) : 0;
+		}
+		// A game that turns the screen over for left-handed play (SPRSYS bit 3) has Suzy turn the
+		// pad over too
+		if (l->sprsys & 8) {
+			uint32_t d = b & 15;
+			b = (b & ~15u) | (d & LYNX_UP ? LYNX_DOWN : 0) | (d & LYNX_DOWN ? LYNX_UP : 0)
+				| (d & LYNX_LEFT ? LYNX_RIGHT : 0) | (d & LYNX_RIGHT ? LYNX_LEFT : 0);
+		}
 		return (b & LYNX_UP ? 0x80 : 0) | (b & LYNX_DOWN ? 0x40 : 0) | (b & LYNX_LEFT ? 0x20 : 0)
 			| (b & LYNX_RIGHT ? 0x10 : 0) | (b & LYNX_OPTION_1 ? 8 : 0) | (b & LYNX_OPTION_2 ? 4 : 0)
 			| (b & LYNX_B ? 2 : 0) | (b & LYNX_A ? 1 : 0);

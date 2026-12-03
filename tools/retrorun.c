@@ -17,11 +17,13 @@
 // Runs a game in any libretro core, headless, and writes its frames as pictures: the reference
 // emulators' side of the comparisons. The input file's lines are "frame port bits" with bits a
 // hex mask of libretro's joypad buttons (bit 0 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left,
-// 7 Right, 8 A ...), each holding from that frame on.
+// 7 Right, 8 A ...), then optionally the left stick's x and y, each holding from that frame on.
 
 static unsigned width, height, format = RETRO_PIXEL_FORMAT_0RGB1555;
 static uint32_t* frame;
 static uint32_t pads[4];
+// The left analog stick's x and y per port
+static int16_t sticks[4][2];
 static const char* systemDir = ".";
 static const char* options[64][2];
 static int optionCount;
@@ -102,6 +104,9 @@ static void inputPoll(void) {
 }
 
 static int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
+	if (port < 4 && device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_LEFT && id < 2) {
+		return sticks[port][id];
+	}
 	if (port >= 4 || device != RETRO_DEVICE_JOYPAD) {
 		return 0;
 	}
@@ -191,13 +196,15 @@ int main(int argc, char** argv) {
 		long frame;
 		int port;
 		unsigned bits;
+		int x, y;
 	} events[1024];
 	int eventCount = 0;
 	if (inputPath && (f = fopen(inputPath, "r"))) {
 		char line[256];
 		while (fgets(line, sizeof(line), f) && eventCount < 1024) {
-			if (sscanf(line, "%ld %d %x", &events[eventCount].frame, &events[eventCount].port,
-					&events[eventCount].bits) == 3) {
+			events[eventCount].x = events[eventCount].y = 0;
+			if (sscanf(line, "%ld %d %x %d %d", &events[eventCount].frame, &events[eventCount].port,
+					&events[eventCount].bits, &events[eventCount].x, &events[eventCount].y) >= 3) {
 				eventCount++;
 			}
 		}
@@ -207,6 +214,8 @@ int main(int argc, char** argv) {
 		for (int i = 0; i < eventCount; i++) {
 			if (events[i].frame == n && events[i].port >= 0 && events[i].port < 4) {
 				pads[events[i].port] = events[i].bits;
+				sticks[events[i].port][0] = events[i].x;
+				sticks[events[i].port][1] = events[i].y;
 			}
 		}
 		p_retro_run();

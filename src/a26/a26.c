@@ -362,8 +362,17 @@ static uint8_t* memory(void* console, enum AtrMemory which, size_t* size) {
 	return a->riot.ram;
 }
 
+static enum AtrDevice device(void* console, int port) {
+	const struct A26* a = console;
+	static const enum AtrDevice devices[] = { ATR_JOYSTICK, ATR_PADDLES, ATR_KEYPAD, ATR_DRIVING, ATR_GENESIS };
+	if (port > 1) {
+		return ATR_JOYSTICK;
+	}
+	return devices[a->controller[a->swapPorts ? port ^ 1 : port]];
+}
+
 const struct AtrCore a26Core = {
 	.system = ATR_2600, .name = "Atari 2600", .create = create, .destroy = destroy, .reset = reset, .run = run,
 	.video = video, .audio = audio, .fps = fps, .stateSize = stateSize, .stateSave = stateSave,
-	.stateLoad = stateLoad, .memory = memory,
+	.stateLoad = stateLoad, .memory = memory, .device = device,
 };

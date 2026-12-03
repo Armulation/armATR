@@ -13,7 +13,8 @@
 // The Atari 2600: a 6507, the TIA and a RIOT. The CPU runs a cycle at a time, and the TIA three
 // colour clocks for each, so every register write lands on the clock it would on the console.
 
-// AtrPort.buttons for a joystick; a paddle pair reads x and y (-32768 fully clockwise) and the two
+// AtrPort.buttons for a joystick; a paddle pair reads x and y (32767 fully clockwise, the least
+// resistance, where games put their bat at the right) and the two
 // fire buttons A26_FIRE and A26_FIRE_B; a keypad has its twelve keys from A26_KEY up (1 2 3, 4 5 6,
 // 7 8 9, * 0 #)
 enum {

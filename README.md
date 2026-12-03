@@ -18,9 +18,41 @@ was checked and how.
 | Atari 5200 | All 181 games run with the BIOS, Bounty Bob Strikes Back included. A scan line is drawn whole, so mid-line register changes are not shown. Not compared with a reference emulator. |
 | Atari Lynx | Against Gearlynx at frame 1500 of 737 cartridges: 382 identical, 468 within 1%; the rest mostly differ in game state. Sideways games are turned; the UART loops back as on a lone Lynx (no link to a second one). Not working: Grime 6502 and MultiPong 1k (BLL demos), and the cut-short .lnx of Rapid Racer (its .lyx works). |
 
-There is no frontend yet: a libretro core and the Armulators app come next. The 5200 needs
-`5200.rom` and the Lynx `lynxboot.img` (`atrrun --bios`). A bare `.bin` is taken for a 2600 game
-unless `--system` says otherwise.
+## The libretro core
+
+`build/armatr_libretro.so` runs all four consoles in RetroArch or any libretro frontend; copy
+`libretro/armatr_libretro.info` beside it into the frontend's info folder. The console is told by
+the game's folder (a name with `2600`, `5200`, `7800` or `lynx` in it), then by the file: its
+header, its extension, and for a bare `.bin` the 7800 cartridge signature (anything else is a 2600
+game). Games inside `.zip` files are unpacked by the frontend. The system folder holds the BIOS
+files: `5200.rom` (needed), `7800 BIOS (U).rom` / `7800 BIOS (E).rom` and `lynxboot.img` (used when
+there, unless the "Use the BIOS" option is off).
+
+| | 2600 | 5200 | 7800 | Lynx |
+|---|---|---|---|---|
+| D-pad | stick | stick (the left analog stick too) | stick | pad (turned with sideways games) |
+| B | fire | bottom fire | left button | B |
+| A | fire (Genesis pad: button C) | top fire | right button | A |
+| Start | Reset | Start | Reset | Pause |
+| Select | Select | Pause | Select | |
+| X | | `*` | Pause | |
+| Y | | `#` | | |
+| L / R | left / right difficulty A/B | `1` / `2` | left / right difficulty A/B | Option 1 / Option 2 |
+| L2 / R2 | colour / B&W | `3` / `0` | | |
+| R3 | | Reset | | |
+
+- **2600 paddles:** each player turns one paddle with the left stick, the D-pad or the mouse. A pair
+  takes two players: players 1 and 2 on the left port. The "2600 paddles" option can instead make
+  the stick's position the knob's.
+- **Driving controller:** the stick or D-pad turns the wheel.
+- **Keypads on the keyboard:**
+  - 2600 left keypad: `1 2 3 / Q W E / A S D / Z X C`.
+  - 2600 right keypad: `8 9 0 / I O P / K L ; / , . /`.
+  - 5200 keypad: `1`-`0`, with `-` for `*` and `=` for `#`. F4 is Start and F3 is Pause.
+- **Options:** the region, the 2600 controllers (auto by the game) and the 5200 16K chip layout.
+
+`tools/corecheck.py` runs games in the core and in `atrrun` and compares their last frames: all
+1,292 games in the library above give the same frame both ways.
 
 ## Building
 
