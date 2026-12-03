@@ -38,14 +38,12 @@ static int count(const uint8_t* rom, size_t size, const uint8_t* pattern, size_t
 
 #define HAS(rom, size, ...) (count(rom, size, (const uint8_t[]) { __VA_ARGS__ }, sizeof((const uint8_t[]) { __VA_ARGS__ })))
 
-// A Superchip's 128 bytes of RAM sit over the start of every bank, where the ROM image holds
-// filler: the same byte throughout, in every bank
+// A Superchip's 128 bytes of RAM sit over the first 256 bytes of every bank (a write port and a
+// read port), and a dump of that area reads the RAM twice: its two halves are the same
 static bool hasSuperchip(const uint8_t* rom, size_t size) {
-	for (size_t bank = 0; bank < size; bank += 4096) {
-		for (int i = 1; i < 256; i++) {
-			if (rom[bank + i] != rom[bank]) {
-				return false;
-			}
+	for (size_t bank = 0; bank + 256 <= size; bank += 4096) {
+		if (memcmp(rom + bank, rom + bank + 128, 128)) {
+			return false;
 		}
 	}
 	return true;
@@ -261,29 +259,31 @@ void a26CartReset(struct A26* a) {
 			c->slice[i] = c->bank % 32 * 2048 + (i & 1) * 1024;
 		}
 		break;
-	case B_F8:
-	case B_F6:
-	case B_F4:
-	case B_FA:
-	case B_DPC:
-		// These start in their last bank, and games mostly expect it
-		setBank(c, c->scheme == B_DPC ? 1 : last / 4096);
-		break;
-	case B_FE:
-		setBank(c, 0);
-		break;
-	default:
-		setBank(c, 0);
+	default: {
+		// Where a board's latch wakes up is chance, and games are built to start from any bank;
+		// these are the banks the references start in
+		unsigned bank = 0;
+		switch (c->scheme) {
+		case B_F8:
+		case B_DPC:
+		case B_BF:
+		case B_EF:
+			bank = 1;
+			break;
+		case B_FA:
+			bank = 2;
+			break;
+		case B_F0:
+		case B_DF:
+			bank = 15;
+			break;
+		case B_SB:
+			bank = last / 4096;
+			break;
+		}
+		setBank(c, bank);
 		break;
 	}
-	if (c->scheme == B_FA2 || c->scheme == B_EF || c->scheme == B_DF || c->scheme == B_BF || c->scheme == B_F0
-		|| c->scheme == B_UA || c->scheme == B_0840 || c->scheme == B_SB) {
-		setBank(c, c->scheme == B_F0 || c->scheme == B_SB ? last / 4096 : 0);
-		if (c->scheme == B_DF || c->scheme == B_BF || c->scheme == B_EF) {
-			// These start wherever the board's latch wakes up; images are built to start from any
-			// bank, and the last is the convention
-			setBank(c, c->scheme == B_EF ? last / 4096 : 1);
-		}
 	}
 	c->dpcRandom = 1;
 	c->dpcClock = 0;
@@ -485,11 +485,6 @@ static const uint8_t* arSlice(const struct A26Cart* c, int half) {
 	return which == 3 ? c->arRom : c->arRam[which];
 }
 
-static bool arWritable(const struct A26Cart* c, int half) {
-	static const uint8_t rom[8] = { 1, 1, 0, 0, 1, 1, 0, 0 };
-	return !(half && rom[c->arControl >> 2 & 7]);
-}
-
 // Loads one of the tape's loads into RAM, as the Supercharger's ROM does from the audio, and
 // leaves the registers the ROM would
 static bool arLoad(struct A26* a, uint8_t load) {
@@ -522,6 +517,8 @@ static bool arLoad(struct A26* a, uint8_t load) {
 	memcpy(a->riot.ram + 0x7A, leave, sizeof(leave));
 	a->riot.ram[0x7E] = header[0];
 	a->riot.ram[0x7F] = header[1];
+	// Games read the control byte back from $80 to switch banks themselves
+	a->riot.ram[0x00] = header[2];
 	c->arData = header[2];
 	c->arPending = 0;
 	return true;
@@ -573,33 +570,30 @@ uint8_t a26CartRead(struct A26* a, uint16_t address, bool* driven) {
 				c->arTransitions++;
 			}
 		}
-		if (at == 0xFF8) {
-			// Reading the control register's address latches the pending data into it
-			c->arControl = c->arData;
-			c->arWriteEnable = c->arControl & 2;
-			c->arPower = !(c->arControl & 1);
-			c->arPending = 0;
-		} else if (at == 0xFF9) {
-			// The tape input: a multi-load game waiting for its next load reads it here
-			*driven = true;
-			return 0;
-		}
 		int half = at >> 11;
-		const uint8_t* memory = arSlice(c, half);
+		uint8_t* memory = (uint8_t*) arSlice(c, half);
 		if (at == 0x850 && memory == c->arRom && !a->lastWrite) {
 			arLoad(a, a->riot.ram[0]);
 			return c->arRom[0x50];
 		}
-		if (c->arPending && c->arTransitions == 5 && c->arWriteEnable && arWritable(c, half)) {
-			((uint8_t*) memory)[at & 0x7FF] = c->arData;
-		}
-		if (c->arPending && c->arTransitions >= 5) {
-			c->arPending = 0;
-		}
 		if (!(at & 0xF00) && (!c->arWriteEnable || !c->arPending)) {
+			// An access to $F0xx puts its low byte in the data latch and arms a write
 			c->arData = at & 0xFF;
 			c->arPending = 1;
 			c->arTransitions = 0;
+		} else if (at == 0xFF8) {
+			// The control register takes the latch's value
+			c->arPending = 0;
+			c->arControl = c->arData;
+			c->arWriteEnable = c->arControl & 2;
+			c->arPower = !(c->arControl & 1);
+			memory = (uint8_t*) arSlice(c, half);
+		} else if (c->arWriteEnable && c->arPending && c->arTransitions == 5) {
+			// The fifth address after the latch is written, if RAM is there
+			if (memory != c->arRom) {
+				memory[at & 0x7FF] = c->arData;
+			}
+			c->arPending = 0;
 		}
 		return memory[at & 0x7FF];
 	}

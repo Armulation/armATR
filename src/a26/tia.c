@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "a26.h"
 
+#include <stdio.h>
 #include <string.h>
 
 // The TIA, a colour clock at a time. Its timing follows Stella's model of the chip (and Andrew
@@ -355,6 +356,14 @@ static void nextLine(struct A26* a) {
 	t->hctrDelta = 0;
 	t->hblank = true;
 	t->pfOn = false;
+#ifdef TIA_DEBUG
+	if (t->line % 20 == 0) {
+		fprintf(stderr, "L%d pf %05X bl(en %d/%d vdel %d w %d c %d) m0(en %d rm %d w %d c %d n %d) m1(en %d rm %d w %d c %d) p0 %02X/%02X c%d p1 %02X c%d cols %02X %02X %02X %02X\n",
+			t->line, t->pf, t->enablNew, t->enablOld, t->vdelBl, t->bl.width, t->bl.counter, t->enam[0], t->resmp[0],
+			t->m[0].width, t->m[0].counter, t->m[0].decodes, t->enam[1], t->resmp[1], t->m[1].width, t->m[1].counter,
+			t->grpNew[0], t->grpOld[0], t->p[0].counter, t->grpNew[1], t->p[1].counter, t->colup[0], t->colup[1], t->colupf, t->colubk);
+	}
+#endif
 	if (++t->line >= A26_MAX_LINES) {
 		// No VSYNC in sight: the television would roll, and the frame ends here
 		frameEnd(a);
