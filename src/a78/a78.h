@@ -18,7 +18,7 @@ enum { A78_RESET = 1, A78_SELECT = 2, A78_PAUSE = 4, A78_LEFT_A = 8, A78_RIGHT_A
 
 enum { A78_WIDTH = 320, A78_FIRST_LINE = 16, A78_MAX_HEIGHT = 292, A78_UNMAPPED = 0xFFFFFFFFu };
 
-enum A78Kind { A78_FLAT, A78_SUPERGAME, A78_ABSOLUTE, A78_ACTIVISION };
+enum A78Kind { A78_FLAT, A78_SUPERGAME, A78_ABSOLUTE, A78_ACTIVISION, A78_SOUPER };
 
 struct Maria {
 	// Colour registers by palette and colour; entry 0 is the background
@@ -41,7 +41,13 @@ struct A78Cart {
 	uint16_t pokeyAt;
 	// The ROM offset at each 8K from $4000
 	uint32_t map[6];
-	uint8_t ram[0x4000];
+	uint8_t ram[0x8000];
+	// A bare image of unknown board: RAM at $4000 shows the ROM under it until a byte is written
+	bool ramGuess;
+	uint8_t written[0x800];
+	// SOUPER (Rikki & Vikki): its registers
+	uint8_t souperBank, souperMode;
+	uint32_t chrA, chrB, vBank, dBank;
 };
 
 struct A78 {
@@ -57,6 +63,8 @@ struct A78 {
 	int line, lineClock, cycleClocks, lines, height;
 	uint8_t soundStep;
 	bool dmaDone, wsync, frameDone, pal;
+	// MARIA is reading (some boards answer MARIA differently)
+	bool mariaFetch;
 	int soundLevel;
 	struct AtrInput input;
 	uint32_t colors[256];

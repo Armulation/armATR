@@ -64,6 +64,7 @@ struct A52 {
 	uint8_t* rom;
 	uint32_t romSize;
 	bool bountyBob;
+	uint32_t bobBase;
 };
 
 // --- GTIA
@@ -678,7 +679,7 @@ static void bountyBob(struct A52* a, uint16_t address) {
 	// Two banked 4K windows, each with its four hotspots
 	if ((address & 0xE000) == 0x4000 && (address & 0xFFF) >= 0xFF6 && (address & 0xFFF) <= 0xFF9) {
 		int window = address >> 12 & 1;
-		a->map[window] = (window ? 0x4000 : 0) + ((address & 0xFFF) - 0xFF6) * 0x1000;
+		a->map[window] = a->bobBase + (window ? 0x4000 : 0) + ((address & 0xFFF) - 0xFF6) * 0x1000;
 	}
 }
 
@@ -888,11 +889,15 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 	}
 	if (size >= 0xA000) {
 		// Bounty Bob Strikes Back: two banked 4K windows over 16K each, and 8K fixed
+		// Dumps come in two orders: the fixed 8K last or first. The start address at $BFFE says which.
 		a->bountyBob = true;
-		a->map[0] = 0;
-		a->map[1] = 0x4000;
-		a->map[4] = a->map[6] = 0x8000;
-		a->map[5] = a->map[7] = 0x9000;
+		uint16_t start = a->rom[0x9FFE] | a->rom[0x9FFF] << 8;
+		a->bobBase = start >= 0x8000 && start < 0xC000 ? 0 : 0x2000;
+		uint32_t fixed = a->bobBase ? 0 : 0x8000;
+		a->map[0] = a->bobBase;
+		a->map[1] = a->bobBase + 0x4000;
+		a->map[4] = a->map[6] = fixed;
+		a->map[5] = a->map[7] = fixed + 0x1000;
 	} else if (size > 0x4000) {
 		for (int i = 0; i < 8; i++) {
 			a->map[i] = (uint32_t) (i * 0x1000) % (uint32_t) size;

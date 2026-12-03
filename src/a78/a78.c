@@ -22,8 +22,83 @@ static uint8_t peek(struct A78* a, uint16_t address);
 
 // --- Cartridge
 
+// SOUPER: 32K of RAM at $4000 (part of it banked), a switched bank at $8000 and a fixed one at
+// $C000, and for MARIA's fetches graphics windows anywhere in ROM. As Test7800 reads the board's
+// Verilog.
+static uint8_t souperRead(struct A78* a, uint16_t address) {
+	struct A78Cart* c = &a->cart;
+	uint32_t banks = c->size / 0x4000;
+	if (address < 0x8000) {
+		if (c->souperMode & 4) {
+			if (address < 0x6000) {
+				return c->ram[address - 0x4000];
+			}
+			return c->ram[(address < 0x7000 ? c->vBank : c->dBank) | (address & 0xFFF)];
+		}
+		return c->ram[address - 0x4000];
+	}
+	if (a->mariaFetch && (c->souperMode & 3) == 3) {
+		if (address < 0xA000) {
+			return c->rom[(banks - 1) * 0x4000 + (address - 0x8000)];
+		}
+		if (address < 0xC000) {
+			uint32_t base = address & 0x80 ? c->chrB : c->chrA;
+			return c->rom[(base | (address & 0x0F7F)) % c->size];
+		}
+		if (c->souperMode & 4) {
+			if (address < 0xE000) {
+				return c->ram[address - 0xC000];
+			}
+			return c->ram[(address < 0xF000 ? c->vBank : c->dBank) | (address & 0xFFF)];
+		}
+		return c->ram[address & 0x3FFF];
+	}
+	if (address < 0xC000) {
+		return c->rom[c->souperBank * 0x4000 + (address - 0x8000)];
+	}
+	return c->rom[(banks - 1) * 0x4000 + (address - 0xC000)];
+}
+
+static void souperWrite(struct A78* a, uint16_t address, uint8_t value) {
+	struct A78Cart* c = &a->cart;
+	if (address < 0x8000) {
+		if ((c->souperMode & 4) && address >= 0x6000) {
+			c->ram[(address < 0x7000 ? c->vBank : c->dBank) | (address & 0xFFF)] = value;
+		} else {
+			c->ram[(address - 0x4000) & 0x3FFF] = value;
+		}
+		return;
+	}
+	if (address >= 0xC000) {
+		return;
+	}
+	switch (address & 7) {
+	case 0:
+		c->souperBank = (value & 0x1F) % (c->size / 0x4000);
+		break;
+	case 1:
+		c->chrA = (uint32_t) (value & 0xFE) << 11 | (uint32_t) (value & 1) << 7;
+		break;
+	case 2:
+		c->chrB = (uint32_t) (value & 0xFE) << 11 | (uint32_t) (value & 1) << 7;
+		break;
+	case 3:
+		c->souperMode = value & 7;
+		break;
+	case 4:
+		c->vBank = (uint32_t) (value & 7) << 12;
+		break;
+	case 5:
+		c->dBank = (uint32_t) (value & 7) << 12;
+		break;
+	}
+}
+
 static uint8_t cartRead(struct A78* a, uint16_t address) {
 	struct A78Cart* c = &a->cart;
+	if (c->kind == A78_SOUPER && address >= 0x4000) {
+		return souperRead(a, address);
+	}
 	if (c->pokeyAt && address >= c->pokeyAt && address < c->pokeyAt + 16) {
 		return pokeyRead(&a->pokey, address);
 	}
@@ -32,7 +107,10 @@ static uint8_t cartRead(struct A78* a, uint16_t address) {
 	}
 	if (c->ramSize && address < 0x8000 && !(c->pokeyAt == 0x4000 && address < 0x4010)) {
 		if (c->ramSize == 0x4000 || address >= 0x6000 || c->mirrorRam) {
-			return c->ram[(address - 0x4000) & (c->ramSize - 1)];
+			uint16_t at = (address - 0x4000) & (c->ramSize - 1);
+			if (!c->ramGuess || (c->written[at >> 3] >> (at & 7) & 1)) {
+				return c->ram[at];
+			}
 		}
 	}
 	uint32_t bank = c->map[(address - 0x4000) >> 13];
@@ -63,9 +141,15 @@ static void cartWrite(struct A78* a, uint16_t address, uint8_t value) {
 	if (address < 0x4000) {
 		return;
 	}
+	if (c->kind == A78_SOUPER) {
+		souperWrite(a, address, value);
+		return;
+	}
 	if (c->ramSize && address < 0x8000) {
 		if (c->ramSize == 0x4000 || address >= 0x6000 || c->mirrorRam) {
-			c->ram[(address - 0x4000) & (c->ramSize - 1)] = value;
+			uint16_t at = (address - 0x4000) & (c->ramSize - 1);
+			c->ram[at] = value;
+			c->written[at >> 3] |= 1 << (at & 7);
 			return;
 		}
 	}
@@ -109,7 +193,7 @@ static void cartReset(struct A78* a) {
 		if (c->romAt4000) {
 			c->map[0] = 0;
 			c->map[1] = 0x2000;
-		} else if (!c->ramSize) {
+		} else if (!c->ramSize || c->ramGuess) {
 			// With no RAM there, the bank before last shows at $4000
 			c->map[0] = (banks - 2) * 0x4000;
 			c->map[1] = c->map[0] + 0x2000;
@@ -189,7 +273,14 @@ static bool cartLoad(struct A78* a, const struct AtrGame* game, char* error, siz
 	if (headered) {
 		type = data[53] << 8 | data[54];
 		if (game->region == ATR_REGION_AUTO) {
-			a->pal = data[57] & 1;
+			// Many headers leave the TV type at NTSC; a name that says PAL is believed over it
+			a->pal = (data[57] & 1) || nameHas(game->name, "(pal") || nameHas(game->name, "(europe");
+		}
+		// The XM expansion: its RAM shows at $4000 and its POKEY at $450 (the 128K of RAM is
+		// banked in 16K pieces; the games here use the first)
+		if (data[0] >= 2 && (data[63] & 1)) {
+			type |= 0x0004 | (type & 0x0441 ? 0 : 0x0040);
+			c->ramGuess = true;
 		}
 		data += 128;
 		size -= 128;
@@ -248,10 +339,16 @@ static bool cartLoad(struct A78* a, const struct AtrGame* game, char* error, siz
 				type = 0x0002;
 				if (size % 0x20000) {
 					type |= 0x0008;
-				} else if (ram4000 > 150) {
+				} else if (ram4000 >= 10) {
+					// RAM, or the ROM bank under it: which one can't be told, so it is RAM that
+					// shows the ROM until written
 					type |= 0x0004;
+					c->ramGuess = true;
 				}
 			}
+		}
+		if (!known && size >= 0x20000 && references(data, size, stores, 5, 0x8001, 0x8005) >= 10) {
+			type = 0x10000;
 		}
 		if (!known) {
 			if (pokey450 >= 10) {
@@ -261,7 +358,7 @@ static bool cartLoad(struct A78* a, const struct AtrGame* game, char* error, siz
 			}
 		}
 	}
-	c->kind = type & 0x0200 ? A78_ABSOLUTE : type & 0x0100 ? A78_ACTIVISION : type & 0x0002 ? A78_SUPERGAME : A78_FLAT;
+	c->kind = type & 0x10000 ? A78_SOUPER : type & 0x0200 ? A78_ABSOLUTE : type & 0x0100 ? A78_ACTIVISION : type & 0x0002 ? A78_SUPERGAME : A78_FLAT;
 	c->romAt4000 = type & 0x0008;
 	c->bank6At4000 = type & 0x0010;
 	c->mirrorRam = type & 0x0080;
@@ -469,6 +566,7 @@ static void advance(struct A78* a, int clocks) {
 			a->dmaDone = true;
 			m->active ^= 1;
 			int line = a->line;
+			a->mariaFetch = true;
 			if (line == 16 && m->dmaOn) {
 				m->dll = m->dpp;
 				loadZone(a);
@@ -486,6 +584,7 @@ static void advance(struct A78* a, int clocks) {
 					m->offset--;
 				}
 			}
+			a->mariaFetch = false;
 			if (m->nmi) {
 				a->cpu.nmi = true;
 				m->nmi = false;
@@ -654,14 +753,28 @@ static inline void cycle(struct A78* a, uint16_t address) {
 	advance(a, slow(address) ? 6 : 4);
 }
 
+#ifdef A78_IOLOG
+static unsigned ioReads[0x400], ioWrites[0x400];
+#endif
+
 static inline uint8_t busRead(struct A78* a, uint16_t address) {
 	cycle(a, address);
+#ifdef A78_IOLOG
+	if (address < 0x400) {
+		ioReads[address]++;
+	}
+#endif
 	a->bus = peek(a, address);
 	return a->bus;
 }
 
 static inline void busWrite(struct A78* a, uint16_t address, uint8_t value) {
 	cycle(a, address);
+#ifdef A78_IOLOG
+	if (address < 0x400) {
+		ioWrites[address]++;
+	}
+#endif
 	a->bus = value;
 	if (address >= 0x3000 || (a->cart.pokeyAt == 0x0800 && address >= 0x800 && address < 0x810)) {
 		cartWrite(a, address, value);
@@ -753,18 +866,27 @@ static void power(struct A78* a) {
 	memset(a->ram, 0, sizeof(a->ram));
 	memset(&a->maria, 0, sizeof(a->maria));
 	memset(a->cart.ram, 0, sizeof(a->cart.ram));
+	memset(a->cart.written, 0, sizeof(a->cart.written));
+	a->cart.souperBank = a->cart.souperMode = 0;
+	a->cart.chrA = a->cart.chrB = a->cart.vBank = a->cart.dBank = 0;
 	riotReset(&a->riot);
 	tiaSoundReset(&a->tia);
 	pokeyReset(&a->pokey);
 	cartReset(a);
 	a->maria.vblank = true;
-	a->line = 0;
+	// The BIOS hands over during the vertical blank, after the visible lines
+	const char* at = getenv("A78_START_LINE");
+	a->line = at ? atoi(at) : 0;
 	a->lineClock = 0;
 	a->dmaDone = false;
 	a->wsync = false;
 	a->cpu.s = 0xFD;
 	a->cpu.p = FLAG_I | FLAG_U;
-	// Without the BIOS the cartridge starts as the BIOS would leave it: straight in 7800 mode
+	// Without the BIOS the cartridge starts as the BIOS would leave it: straight in 7800 mode,
+	// with the RIOT driving both joysticks' mode pins low (two-button mode), which some games
+	// rely on rather than setting it up themselves
+	a->riot.ddrB = 0x14;
+	a->riot.outB = 0x00;
 	a78CpuReset(a, &a->cpu);
 }
 
@@ -789,9 +911,20 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 static void destroy(void* console) {
 	struct A78* a = console;
 	if (getenv("ATR_DEBUG")) {
+		fprintf(stderr, "dpp %04X dma %d rm %d cw %d kang %d charbase %04X bank %X\n", a->maria.dpp, a->maria.dmaOn,
+			a->maria.readMode, a->maria.twoByteChars, a->maria.kangaroo, a->maria.charbase, a->cart.map[2]);
 		fprintf(stderr, "type %04X kind %d pokey %04X ram %X, %s%s\n", a->cart.type, a->cart.kind, a->cart.pokeyAt,
 			a->cart.ramSize, a->pal ? "PAL" : "NTSC", a->cpu.jammed ? ", CPU jammed" : "");
 	}
+#ifdef A78_IOLOG
+	for (int i = 0; i < 0x400; i++) {
+		if ((i & 0xFF) < 0x40 || i >= 0x280) {
+			if (ioReads[i] || ioWrites[i]) {
+				fprintf(stderr, "%03X r%u w%u\n", i, ioReads[i], ioWrites[i]);
+			}
+		}
+	}
+#endif
 	free(a->rom);
 	free(a);
 }
@@ -808,7 +941,16 @@ static void run(void* console, const struct AtrInput* input) {
 	a->input = *input;
 	updateInput(a);
 	a->frameDone = false;
+	static int trace = -1;
+	if (trace < 0) {
+		trace = getenv("ATR_TRACE") ? atoi(getenv("ATR_TRACE")) : 0;
+	}
 	while (!a->frameDone) {
+		if (trace > 0) {
+			trace--;
+			fprintf(stderr, "%04X a%02X x%02X y%02X s%02X p%02X line %d c%d\n", a->cpu.pc, a->cpu.a, a->cpu.x, a->cpu.y,
+				a->cpu.s, a->cpu.p, a->line, a->lineClock);
+		}
 		a78CpuStep(a, &a->cpu);
 	}
 	blipEnd(&a->blip, (uint32_t) a->lines * LINE_CLOCKS);
