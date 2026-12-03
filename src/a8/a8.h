@@ -157,6 +157,15 @@ struct A8 {
 	int cycle;
 	// The next colour clock of the line the players' and missiles' shifters have to run
 	int spriteClock;
+	// PRIOR had a GTIA mode on at cycle 16 of this line (pseudo mode E)
+	bool pseudoE;
+	// Phantom P/M DMA on this line: 1 players from the bus at cycles 4-7, 2 at cycles 3-6
+	uint8_t phantom;
+	// The vertical blank followed a high resolution line: GTIA keeps going through it
+	bool vblankBug;
+	// Character data fetched past cycle 105 this line (from the bus), by character
+	uint8_t virtByte[48];
+	uint64_t virtMask;
 	uint8_t dma[116];
 	// The map's parts: the fixed cycles 0-7, and the playfield's name and character fetches;
 	// where its fetches start and stop, whether each is settled (the beam is past it), whether

@@ -64,13 +64,20 @@ static void drawRange(struct A8* a, const struct Playfield* pf, int from, int to
 	uint32_t* out = y >= 0 && y < HEIGHT ? a->pixels + (size_t) y * WIDTH : NULL;
 	bool fifth = g->prior & 0x10;
 	int mode = g->prior >> 6;
+	// Pseudo mode E: a high resolution line that began (cycle 16) in a GTIA mode stays low
+	// resolution when PRIOR leaves it, each pair of bits picking PF0-PF3
+	bool pseudo = a->pseudoE && !(g->prior & 0xC0) && pf->hiresLine;
+	bool hires = pf->hiresLine && !pseudo;
 	for (int x = from; x < to; x++) {
 		uint8_t reg = pf->reg[x];
+		if (pseudo && reg == COLPF2) {
+			reg = (uint8_t) (COLPF0 + (pf->hires[x] & 3));
+		}
 		uint8_t objects4 = spriteStep(g, x);
 		uint8_t p = objects4 & 15, m = objects4 >> 4;
 		// The playfield as collisions see it: one bit for each of PF0-PF3
 		uint8_t field = reg >= COLPF0 && reg <= COLPF3 ? 1 << (reg - COLPF0) : 0;
-		if (pf->hiresLine) {
+		if (hires) {
 			field = pf->hires[x] ? 4 : 0;
 		}
 		if (g->prior & 0xC0) {
@@ -109,7 +116,7 @@ static void drawRange(struct A8* a, const struct Playfield* pf, int from, int to
 		// Priority: which of players 0-1, players 2-3, playfields 0-1 and playfields 2-3 is in front
 		bool p01 = objects & 3, p23 = objects & 12;
 		bool pf01 = fieldReg == COLPF0 || fieldReg == COLPF1, pf23 = fieldReg == COLPF2 || fieldReg == COLPF3;
-		if (pf->hiresLine) {
+		if (hires) {
 			pf01 = false;
 			pf23 = fieldReg == COLPF2 || fieldReg == COLPF3;
 		}
@@ -158,7 +165,7 @@ static void drawRange(struct A8* a, const struct Playfield* pf, int from, int to
 				color = g->color[regs[v]];
 			}
 			left = right = a->colors[color];
-		} else if (pf->hiresLine && !mode) {
+		} else if (hires && !mode) {
 			// A lit high resolution pixel is whatever is under it at PF1's brightness
 			uint8_t lit = (color & 0xF0) | (g->color[COLPF1] & 0x0F);
 			left = a->colors[pf->hires[x] & 2 ? lit : color];
@@ -261,6 +268,15 @@ static int nextRow(struct A8* a) {
 }
 
 // Makes the playfield of the current scan line from the row's bytes
+// A character's row of glyph: from memory, or for a fetch at cycle 106 or later (which takes no
+// cycle) whatever was left on the bus
+static uint8_t glyphAt(struct A8* a, int i, uint16_t address) {
+	if (i < 48 && (a->virtMask >> i & 1)) {
+		return a->virtByte[i];
+	}
+	return anticRead(a, address);
+}
+
 static void playfield(struct A8* a, struct Playfield* pf) {
 	struct Antic* n = &a->antic;
 	memset(pf->reg, COLBK, sizeof(pf->reg));
@@ -269,10 +285,14 @@ static void playfield(struct A8* a, struct Playfield* pf) {
 	uint8_t mode = n->instruction & 15;
 	pf->hiresLine = mode == 2 || mode == 3 || mode == 15;
 	int width = n->dmactl & 3;
-	if (mode < 2 || !width || !n->rowBytes) {
+	if (mode < 2 || !width) {
 		pf->hiresLine = false;
 		return;
 	}
+	// The bytes shown come from ANTIC's line buffer, whatever the row fetched: a row whose
+	// first line fetched nothing shows what an earlier one left there
+	static const uint8_t scale[4] = { 0, 4, 5, 6 };
+	int shown = modeBytes[mode] * scale[(n->instruction & 0x10) && width < 3 ? width + 1 : width] / 5;
 	// Colour clocks the playfield covers, and where the fetched data starts
 	static const uint8_t starts[4] = { 0, 64, 48, 32 };
 	static const uint8_t ends[4] = { 0, 192, 208, 224 };
@@ -285,7 +305,7 @@ static void playfield(struct A8* a, struct Playfield* pf) {
 	// Colour clocks per byte
 	int perByte = mode == 2 || mode == 3 || mode == 4 || mode == 5 || mode == 13 || mode == 14 || mode == 15 ? 4
 		: mode == 8 ? 16 : 8;
-	for (int i = 0; i < n->rowBytes; i++) {
+	for (int i = 0; i < shown; i++) {
 		uint8_t byte = n->row[i];
 		int x = data + i * perByte;
 		// Each mode gives a colour register per colour clock, in pixels of 1, 2 or 4 clocks
@@ -312,7 +332,7 @@ static void playfield(struct A8* a, struct Playfield* pf) {
 				row = 7 - (row & 7);
 			}
 			if (show) {
-				glyph = anticRead(a, ((n->chbase & 0xFC) << 8) + (byte & 0x7F) * 8 + (row & 7));
+				glyph = glyphAt(a, i, ((n->chbase & 0xFC) << 8) + (byte & 0x7F) * 8 + (row & 7));
 			}
 			if (byte & 0x80) {
 				if (n->chactl & 1) {
@@ -335,7 +355,7 @@ static void playfield(struct A8* a, struct Playfield* pf) {
 			if (n->chactl & 4) {
 				row = 7 - row;
 			}
-			uint8_t glyph = anticRead(a, ((n->chbase & 0xFC) << 8) + (byte & 0x7F) * 8 + (row & 7));
+			uint8_t glyph = glyphAt(a, i, ((n->chbase & 0xFC) << 8) + (byte & 0x7F) * 8 + (row & 7));
 			for (int k = 0; k < 4; k++) {
 				uint8_t v = glyph >> (6 - k * 2) & 3;
 				regs[k] = v == 0 ? COLBK : v == 1 ? COLPF0 : v == 2 ? COLPF1 : byte & 0x80 ? COLPF3 : COLPF2;
@@ -349,7 +369,7 @@ static void playfield(struct A8* a, struct Playfield* pf) {
 			if (n->chactl & 4) {
 				row = 7 - row;
 			}
-			uint8_t glyph = anticRead(a, ((n->chbase & 0xFE) << 8) + (byte & 0x3F) * 8 + (row & 7));
+			uint8_t glyph = glyphAt(a, i, ((n->chbase & 0xFE) << 8) + (byte & 0x3F) * 8 + (row & 7));
 			for (int k = 0; k < 8; k++) {
 				regs[k] = glyph >> (7 - k) & 1 ? COLPF0 + (byte >> 6) : COLBK;
 			}
@@ -543,6 +563,7 @@ static void dmaMap(struct A8* a, bool firstLine) {
 		map[2] = map[3] = map[4] = map[5] = 1;
 	}
 	memcpy(a->dmaFixed, map, sizeof(a->dmaFixed));
+	a->virtMask = 0;
 	a->pfFirst = firstLine;
 	a->pfLatchStart = a->pfLatchEnd = false;
 	a->pfActive = true;
@@ -592,6 +613,7 @@ static void lineStart(struct A8* a) {
 	a->drawnClock = LEFT_CLOCK;
 	a->spriteClock = 0;
 	if (n->line == FIRST_LINE) {
+		a->vblankBug = false;
 		memset(a->gtia.shift, 0, sizeof(a->gtia.shift));
 		memset(a->gtia.shiftState, 0, sizeof(a->gtia.shiftState));
 	}
@@ -599,6 +621,8 @@ static void lineStart(struct A8* a) {
 		// The vertical blank: the display list waits for the next frame, where the instruction
 		// under way now takes up again
 		a->nmiLine = 0x40;
+		uint8_t last = n->instruction & 15;
+		a->vblankBug = last == 2 || last == 3 || last == 15;
 		n->prevInstruction = n->instruction;
 	}
 	if (n->line < FIRST_LINE || n->line >= 248) {
@@ -626,6 +650,24 @@ static void lineStart(struct A8* a) {
 	}
 	spriteDma(a);
 	dmaMap(a, firstLine);
+	// Phantom P/M DMA: with display list DMA but no player DMA, GTIA still takes what is on the
+	// bus in the player cycles (and, when the display list was read, the instruction as the
+	// missiles); with missile DMA but no player DMA, players take the bus a cycle earlier
+	a->phantom = 0;
+	if ((n->dmactl & 0x2C) == 0x20 && a->dma[1]) {
+		a->phantom = 1;
+		if (a->gtia.gractl & 1) {
+			uint8_t keep = 0;
+			for (int i = 0; i < 4; i++) {
+				if (!(n->line & 1) && (a->gtia.vdelay >> i & 1)) {
+					keep |= 3 << (i * 2);
+				}
+			}
+			a->gtia.grafm = (a->gtia.grafm & keep) | (n->instruction & ~keep);
+		}
+	} else if ((n->dmactl & 0x0C) == 0x04) {
+		a->phantom = 2;
+	}
 }
 
 enum { LINE_END_CLOCK = LEFT_CLOCK + WIDTH / 2 };
@@ -659,7 +701,45 @@ static void lineDraw(struct A8* a) {
 	catchUp(a, LINE_END_CLOCK);
 	if (a->antic.line >= FIRST_LINE && a->antic.line < 248) {
 		spritesTo(a, 228);
+	} else if (a->vblankBug && (a->antic.dmactl & 3)) {
+		// ANTIC's high resolution bug: a high resolution line just before the vertical blank
+		// leaves GTIA running through it, so the players and missiles still collide
+		struct Gtia* g = &a->gtia;
+		for (int x = 0; x < 228; x++) {
+			uint8_t o = spriteStep(g, x);
+			uint8_t p = o & 15, m = o >> 4;
+			for (int i = 0; i < 4 && x >= 0x22 && x < 0xDE; i++) {
+				if (m >> i & 1) {
+					g->mpl[i] |= p;
+				}
+				if (p >> i & 1) {
+					g->ppl[i] |= p & ~(1 << i);
+				}
+			}
+		}
 	}
+}
+
+// A playfield fetch at cycle 106 or later takes no cycle and reads no memory: it gets what the CPU
+// put on the bus in that cycle (Altirra's "virtual DMA")
+static void virtualFetch(struct A8* a, int c) {
+	struct Antic* n = &a->antic;
+	uint8_t mode = n->instruction & 15;
+	int step = mode == 8 || mode == 9 ? 8 : mode == 6 || mode == 7 || (mode >= 10 && mode <= 12) ? 4 : 2;
+	if (a->pfName[c]) {
+		int k = (c - a->pfStart) / step;
+		if (k >= 0 && k < 48) {
+			n->row[k] = a->bus;
+		}
+	}
+	if (a->pfChar[c]) {
+		int k = (c - 3 - a->pfStart) / step;
+		if (k >= 0 && k < 48) {
+			a->virtByte[k] = a->bus;
+			a->virtMask |= (uint64_t) 1 << k;
+		}
+	}
+	a->pfReady = false;
 }
 
 // One machine cycle passes
@@ -668,6 +748,19 @@ static inline void tick(struct A8* a) {
 		lineDraw(a);
 	}
 	a->cycle++;
+	if (a->phantom && a->cycle >= 3 && a->cycle <= 7) {
+		int i = a->cycle - (a->phantom == 1 ? 4 : 3);
+		struct Gtia* g = &a->gtia;
+		if (i >= 0 && i < 4 && (g->gractl & 2) && ((a->antic.line & 1) || !(g->vdelay >> (4 + i) & 1))) {
+			g->grafp[i] = a->bus;
+		}
+	}
+	if (a->cycle >= 107 && a->cycle < 117 && (a->pfName[a->cycle - 1] | a->pfChar[a->cycle - 1])) {
+		virtualFetch(a, a->cycle - 1);
+	}
+	if (a->cycle == 16) {
+		a->pseudoE = (a->gtia.prior & 0xC0) != 0;
+	}
 	if (a->cycle >= 6 && a->cycle <= 7) {
 		struct Antic* n = &a->antic;
 		if (a->cycle == 6 && n->rowStopVscroll) {

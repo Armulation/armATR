@@ -36,8 +36,14 @@ struct Pokey {
 	uint8_t kbcode;
 	bool keyDown, shiftDown;
 	uint8_t serin;
-	// Cycles until the serial output register empties, 0 when idle
+	// Cycles until the serial output register empties, 0 when idle (the consoles)
 	uint16_t serial;
+	// The computers' serial output: SEROUT, whether a byte waits there, the shift register, the
+	// bits left to shift (0 idle), the transmit clock's phase and cycles until its tick
+	uint8_t serout, serShift, serCount, serTick;
+	bool serValid, serPhase;
+	// The serial output line's level (mark true)
+	bool serLine;
 	// Time a byte out at the baud rate channels 3 and 4 set (the computers' serial bus); otherwise
 	// a short fixed time, which is what 5200 and 7800 games use the interrupt for
 	bool serialBaud;

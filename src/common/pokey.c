@@ -18,6 +18,7 @@ void pokeyReset(struct Pokey* p) {
 	p->poly5 = 0x1F;
 	p->poly4 = 0x0F;
 	p->irqst = 0xFF;
+	p->serLine = true;
 	p->skctl = 3;
 	p->allpot = 0xFF;
 }
@@ -70,26 +71,57 @@ static void stepPolys(struct Pokey* p) {
 	p->poly17 = (p->poly17 >> 1) + (~((p->poly17 << 16) ^ (p->poly17 << 11)) & 0x10000);
 }
 
+// The serial output line: the start bit (space), the data bits low first, then mark
+static void serialLine(struct Pokey* p) {
+	p->serLine = p->serCount > 9 ? false : p->serCount > 1 ? p->serShift >> (9 - p->serCount) & 1 : true;
+}
+
+// The serial output shifter's clock: once the ten bits of a byte are out, SEROUT's byte (if one
+// waits) goes into the shift register, raising output needed and leaving transmission busy; with
+// none waiting, transmission is complete (after Altirra)
+static void serialOutTick(struct Pokey* p) {
+	if (--p->serCount) {
+		serialLine(p);
+		return;
+	}
+	if (p->serValid) {
+		p->serCount = 10;
+		p->serShift = p->serout;
+		p->serValid = false;
+		p->irqst |= 0x08;
+		if (p->irqen & 0x10) {
+			p->irqst &= ~0x10;
+		}
+	} else {
+		p->irqst &= ~0x08;
+	}
+	serialLine(p);
+}
+
 void pokeyClock(struct Pokey* p) {
+	bool base = false;
 	if ((p->skctl & 3) == 0) {
-		// Held in reset: the counters stand still, and the generators shift on for the few
-		// cycles it takes the reset to reach them (RANDOM fills with ones meanwhile)
+		// Init mode: the 64 kHz and 15 kHz clocks stop (the 1.79 MHz timers run on), and the
+		// generators shift on for the few cycles it takes the reset to reach them (RANDOM fills
+		// with ones meanwhile)
 		if (p->shutOff < 16) {
 			p->shutOff++;
 			stepPolys(p);
 		}
-		return;
+	} else {
+		stepPolys(p);
+		if (++p->div64 >= 28) {
+			p->div64 = 0;
+		}
+		if (++p->div15 >= 114) {
+			p->div15 = 0;
+		}
+		base = p->audctl & AUDCTL_15KHZ ? !p->div15 : !p->div64;
 	}
-	stepPolys(p);
-	bool base;
-	if (++p->div64 >= 28) {
-		p->div64 = 0;
-	}
-	if (++p->div15 >= 114) {
-		p->div15 = 0;
-	}
-	base = p->audctl & AUDCTL_15KHZ ? !p->div15 : !p->div64;
 	bool changed = false;
+	if (p->serTick && !--p->serTick) {
+		serialOutTick(p);
+	}
 	// AUDF writes reach the counters' reload two cycles on
 	for (int i = 0; i < 4; i++) {
 		if (p->audfWait[i] && !--p->audfWait[i]) {
@@ -117,7 +149,18 @@ void pokeyClock(struct Pokey* p) {
 		}
 		reloaded |= 1 << i;
 		pulse(p, i);
-		if ((p->skctl & 8) && (i == 1 || (i == 0 && !(p->skctl & 0x80)))) {
+		if (p->serialBaud) {
+			// The transmit clock: timer 2's borrows (SKCTL $60) or timer 4's ($20, $40); every
+			// second one shifts the output two cycles later
+			uint8_t clock = p->skctl & 0x60;
+			if ((i == 1 && clock == 0x60) || (i == 3 && (clock == 0x20 || clock == 0x40))) {
+				p->serPhase = !p->serPhase;
+				if (p->serPhase && p->serCount) {
+					p->serTick = 2;
+				}
+			}
+		}
+		if ((p->skctl & 8) && (i == 1 || (i == 0 && p->serLine && !(p->skctl & 0x80)))) {
 			p->twoTone = 2;
 		}
 		changed = true;
@@ -136,6 +179,15 @@ void pokeyClock(struct Pokey* p) {
 				reloaded |= 1 << (i - 1);
 			}
 		}
+	}
+	if (p->skctl & 0x10) {
+		// Asynchronous receive: timers 3 and 4 wait, reloaded, for a byte's start bit (which
+		// the serial input here doesn't give them)
+		for (int i = 2; i < 4; i++) {
+			p->counter[i] = p->audfNow[i] + 1;
+			p->borrow[i] = 0;
+		}
+		reloaded |= 0x0C;
 	}
 	for (int i = 0; i < 4; i++) {
 		bool joinedHigh = (i & 1) && (p->audctl & (i < 2 ? AUDCTL_JOIN_12 : AUDCTL_JOIN_34));
@@ -255,6 +307,15 @@ void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value) {
 		p->scanCycles = 0;
 		break;
 	case 13:
+		if (p->serialBaud) {
+			// The byte waits in SEROUT for the shifter's next clock
+			p->serout = value;
+			if (!p->serCount) {
+				p->serCount = 1;
+			}
+			p->serValid = true;
+			break;
+		}
 		// A byte to send: games use the interrupts it brings as timers
 		if (p->serialBaud) {
 			// Ten bits, each two of channel 4's periods (channels 3 and 4 joined for the bus's
@@ -279,9 +340,21 @@ void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value) {
 		p->irqst |= (uint8_t) ~value & 0xF7;
 		break;
 	case 15:
+		if (((value ^ p->skctl) & 0x70) && !(value & 0x70)) {
+			// Clock mode 000 resets the transmit clock's phase
+			p->serPhase = false;
+		}
 		if (!(value & 3) && (p->skctl & 3)) {
-			// Into init mode
+			// Into init mode: the serial output stops, its byte waiting is dropped and it
+			// reads complete (the output line holds its level)
 			p->shutOff = 0;
+			p->serCount = 0;
+			p->serShift = 0;
+			p->serTick = 0;
+			if (p->serialBaud) {
+				p->serValid = false;
+				p->irqst &= ~0x08;
+			}
 		} else if ((value & 3) && !(p->skctl & 3)) {
 			// Out of it: the generators start from zero, and the 64 kHz and 15 kHz clocks tick
 			// 22 and 81 cycles on
