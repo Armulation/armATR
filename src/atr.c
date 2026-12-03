@@ -30,7 +30,7 @@ const struct AtrCore* atrCoreFor(const uint8_t* data, size_t size, const char* n
 	if (hasExtension(name, "a78")) {
 		return &a78Core;
 	}
-	if (hasExtension(name, "lnx") || hasExtension(name, "lyx") || hasExtension(name, "o")) {
+	if (hasExtension(name, "lnx") || hasExtension(name, "lyx") || hasExtension(name, "o") || hasExtension(name, "bll")) {
 		return &lynxCore;
 	}
 	if (hasExtension(name, "a52")) {
