@@ -123,7 +123,11 @@ struct A26 {
 	bool lastWrite, wsync;
 	struct AtrInput input;
 	enum A26Controller controller[2];
-	bool swapPorts;
+	bool swapPorts, swapPaddles;
+	// The console switches a game is known to want (added to the player's)
+	uint32_t knownSwitches;
+	// The driving controllers' positions, in quarter turns of their wheel's code
+	int32_t wheel[2];
 	bool pal, palColors;
 	// The frame being drawn as colour numbers, and the last whole one as pixels
 	uint8_t lines[A26_MAX_LINES][TIA_WIDTH];
@@ -142,6 +146,9 @@ void tiaReset(struct A26* a);
 void tiaClocks(struct A26* a, int clocks);
 uint8_t tiaRead(struct A26* a, uint16_t address);
 void tiaWrite(struct A26* a, uint16_t address, uint8_t value);
+
+// controllers.c: the controller a game's code reads from a port (0 left, 1 right)
+enum A26Controller a26DetectController(const uint8_t* rom, size_t size, int port);
 
 // cart.c
 bool a26CartLoad(struct A26* a, const uint8_t* rom, size_t size, const char* name, char* error, size_t errorSize);

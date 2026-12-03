@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "a26.h"
+#include "common/md5.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -534,6 +535,38 @@ bool a26CartLoad(struct A26* a, const uint8_t* rom, size_t size, const char* nam
 	c->rom = rom;
 	c->size = (uint32_t) size;
 	c->scheme = detect(rom, size);
+	// What is known of the game by its MD5: its board, when its code doesn't make it clear, and
+	// how it is played
+	static const struct {
+		uint8_t md5[16];
+		uint8_t board, superchip, left, right, swapPorts, swapPaddles, leftPro, rightPro, bw;
+	} games[] = {
+#include "games.inc"
+	};
+	uint8_t digest[16];
+	md5(rom, size, digest);
+	bool superchip = false;
+	a->controller[0] = a26DetectController(rom, size, 0);
+	a->controller[1] = a26DetectController(rom, size, 1);
+	for (size_t i = 0; i < sizeof(games) / sizeof(games[0]); i++) {
+		if (memcmp(games[i].md5, digest, 16)) {
+			continue;
+		}
+		if (games[i].board) {
+			c->scheme = games[i].board - 1;
+			superchip = games[i].superchip;
+		}
+		if (games[i].left) {
+			a->controller[0] = (enum A26Controller) games[i].left;
+		}
+		if (games[i].right) {
+			a->controller[1] = (enum A26Controller) games[i].right;
+		}
+		a->swapPorts = games[i].swapPorts;
+		a->swapPaddles = games[i].swapPaddles;
+		a->knownSwitches = (games[i].leftPro ? A26_LEFT_PRO : 0) | (games[i].rightPro ? A26_RIGHT_PRO : 0)
+			| (games[i].bw ? A26_BW : 0);
+	}
 	if (size == 8195) {
 		c->size = 8192;
 	}
@@ -543,7 +576,7 @@ bool a26CartLoad(struct A26* a, const uint8_t* rom, size_t size, const char* nam
 	if (c->scheme == B_2K && size == 4096) {
 		c->size = 2048;
 	}
-	c->superchip = (c->scheme == B_F8 || c->scheme == B_F6 || c->scheme == B_F4) && hasSuperchip(rom, size);
+	c->superchip = superchip || ((c->scheme == B_F8 || c->scheme == B_F6 || c->scheme == B_F4) && hasSuperchip(rom, size));
 	if (c->scheme == B_AR) {
 		// The Supercharger's own ROM is not needed. In its place: a reset vector to $F850, the
 		// entry games call for their next load (its number in $80), where reading the opcode does

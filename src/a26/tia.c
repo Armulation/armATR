@@ -495,7 +495,8 @@ static bool paddleCharged(const struct A26* a, int index) {
 		}
 		return true;
 	}
-	int turn = (index & 1 ? a->input.port[port].y : a->input.port[port].x) + 32768;
+	bool second = (index & 1) ^ a->swapPaddles;
+	int turn = (second ? a->input.port[port].y : a->input.port[port].x) + 32768;
 	uint64_t ohms = (uint64_t) (65535 - turn) * 1000000 / 65535 + 1800;
 	uint64_t needed = (uint64_t) 379 * TIA_LINE * ohms / 1001800;
 	return t->clock - t->chargeStart >= needed;

@@ -124,6 +124,14 @@ static void setRegion(struct A26* a, bool pal) {
 }
 
 static void updateInput(struct A26* a) {
+	for (int i = 0; i < 2; i++) {
+		if (a->controller[i] == A26_DRIVING) {
+			int port = a->swapPorts ? i ^ 1 : i;
+			uint32_t b = a->input.port[port].buttons;
+			// The stick turns the wheel too: a quarter of a code step per frame each way
+			a->wheel[i] += a->input.port[port].x / 4096 + (b & A26_RIGHT ? 1 : 0) - (b & A26_LEFT ? 1 : 0);
+		}
+	}
 	uint8_t swcha = 0xFF;
 	for (int i = 0; i < 2; i++) {
 		int port = a->swapPorts ? i ^ 1 : i;
@@ -132,10 +140,20 @@ static void updateInput(struct A26* a) {
 		switch (a->controller[i]) {
 		case A26_PADDLES:
 			// The two paddles' buttons are on the right and left pins
-			pins = 0x0F & ~((b & A26_FIRE ? 8 : 0) | (b & A26_FIRE_B ? 4 : 0));
+			if (a->swapPaddles) {
+				pins = 0x0F & ~((b & A26_FIRE ? 4 : 0) | (b & A26_FIRE_B ? 8 : 0));
+			} else {
+				pins = 0x0F & ~((b & A26_FIRE ? 8 : 0) | (b & A26_FIRE_B ? 4 : 0));
+			}
 			break;
 		case A26_KEYPAD:
 			break;
+		case A26_DRIVING: {
+			// The wheel turns a two-bit Gray code on the up and down pins
+			static const uint8_t gray[4] = { 0, 1, 3, 2 };
+			pins = 0x0C | gray[(a->wheel[i] >> 2) & 3];
+			break;
+		}
 		default:
 			pins = 0x0F & ~((b & A26_UP ? 1 : 0) | (b & A26_DOWN ? 2 : 0) | (b & A26_LEFT ? 4 : 0)
 				| (b & A26_RIGHT ? 8 : 0));
@@ -144,7 +162,7 @@ static void updateInput(struct A26* a) {
 		swcha = i ? (swcha & 0xF0) | pins : (swcha & 0x0F) | pins << 4;
 	}
 	riotInputA(&a->riot, swcha);
-	uint32_t c = a->input.console;
+	uint32_t c = a->input.console ^ a->knownSwitches;
 	// Reset and Select pull low while held; colour is 1; the difficulty switches are 1 for A (pro)
 	a->riot.inB = 0x34 | (c & A26_RESET ? 0 : 1) | (c & A26_SELECT ? 0 : 2) | (c & A26_BW ? 0 : 8)
 		| (c & A26_LEFT_PRO ? 0x40 : 0) | (c & A26_RIGHT_PRO ? 0x80 : 0);
@@ -227,6 +245,8 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 static void destroy(void* console) {
 	struct A26* a = console;
 	if (getenv("ATR_DEBUG")) {
+		static const char* const kinds[] = { "joystick", "paddles", "keypad", "driving", "genesis" };
+		fprintf(stderr, "ports %s/%s, ", kinds[a->controller[0]], kinds[a->controller[1]]);
 		fprintf(stderr, "board %s, %d lines, %s%s\n", a26CartName(a), a->lastLines, a->pal ? "PAL" : "NTSC",
 			a->cpu.jammed ? ", CPU jammed" : "");
 	}
