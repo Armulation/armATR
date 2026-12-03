@@ -64,6 +64,13 @@ struct Lynx {
 	uint8_t shifter, pageShift;
 	uint16_t counter, countMask;
 	bool strobe, addressData;
+	// The cartridge's serial EEPROM (a 93Cx6): chip select and clock are two of the byte counter's
+	// bits, data in and out share the AUDIN pin
+	uint16_t eeprom[1024];
+	uint8_t eepromBits, eepromState, eepromCount;
+	uint32_t eepromShift;
+	uint16_t eepromAddress, eepromOut;
+	bool eepromClock, eepromDo, eepromWritable, eepromWide;
 	struct AtrInput input;
 	uint32_t pixels[WIDTH * HEIGHT];
 	uint32_t palette[16];
@@ -550,11 +557,94 @@ static void divide(struct Lynx* l) {
 	}
 }
 
+// The EEPROM sees the counter change: bit 7 is its chip select, bit 1 its clock. A command is a
+// start bit, two bits of opcode and the address; a read then shifts sixteen bits out, a write
+// takes sixteen in.
+static void eeprom(struct Lynx* l) {
+	bool select = l->counter & 0x80, clock = l->counter & 2;
+	bool rising = clock && !l->eepromClock;
+	l->eepromClock = clock;
+	if (!select) {
+		l->eepromState = 0;
+		l->eepromDo = true;
+		return;
+	}
+	if (!rising) {
+		return;
+	}
+	bool in = (l->iodir & 0x10) && (l->iodat & 0x10);
+	int words = 1 << l->eepromBits;
+	switch (l->eepromState) {
+	case 0:
+		// Waiting for the start bit
+		if (in) {
+			l->eepromState = 1;
+			l->eepromShift = 0;
+			l->eepromCount = 2 + l->eepromBits;
+		}
+		break;
+	case 1:
+		l->eepromShift = l->eepromShift << 1 | in;
+		if (--l->eepromCount == 0) {
+			unsigned opcode = l->eepromShift >> l->eepromBits & 3;
+			l->eepromAddress = l->eepromShift & (words - 1);
+			if (opcode == 2) {
+				l->eepromOut = l->eeprom[l->eepromAddress];
+				l->eepromState = 2;
+				l->eepromCount = 16;
+				l->eepromDo = false;
+			} else if (opcode == 1) {
+				l->eepromState = 3;
+				l->eepromShift = 0;
+				l->eepromCount = 16;
+			} else if (opcode == 3) {
+				if (l->eepromWritable) {
+					l->eeprom[l->eepromAddress] = 0xFFFF;
+				}
+				l->eepromState = 4;
+			} else {
+				// Write enable and disable, and erase all
+				unsigned kind = l->eepromAddress >> (l->eepromBits - 2);
+				if (kind == 3) {
+					l->eepromWritable = true;
+				} else if (kind == 0) {
+					l->eepromWritable = false;
+				} else if (kind == 2 && l->eepromWritable) {
+					memset(l->eeprom, 0xFF, sizeof(l->eeprom));
+				}
+				l->eepromState = 4;
+			}
+		}
+		break;
+	case 2:
+		l->eepromDo = l->eepromOut & 0x8000;
+		l->eepromOut <<= 1;
+		if (--l->eepromCount == 0) {
+			l->eepromState = 4;
+		}
+		break;
+	case 3:
+		l->eepromShift = l->eepromShift << 1 | in;
+		if (--l->eepromCount == 0) {
+			if (l->eepromWritable) {
+				l->eeprom[l->eepromAddress] = l->eepromShift;
+			}
+			l->eepromDo = true;
+			l->eepromState = 4;
+		}
+		break;
+	default:
+		l->eepromDo = true;
+		break;
+	}
+}
+
 static uint8_t cartRead(struct Lynx* l) {
 	uint32_t address = ((uint32_t) l->shifter << l->pageShift) + (l->counter & l->countMask);
 	uint8_t value = l->cart ? l->cart[address & l->cartMask] : 0xFF;
 	if (!l->strobe) {
 		l->counter = (l->counter + 1) & 0x7FF;
+		eeprom(l);
 	}
 	return value;
 }
@@ -564,6 +654,7 @@ static void cartStrobe(struct Lynx* l, bool strobe) {
 	// high the byte counter is held at zero
 	if (strobe) {
 		l->counter = 0;
+		eeprom(l);
 		if (!l->strobe) {
 			l->shifter = l->shifter << 1 | l->addressData;
 		}
@@ -761,7 +852,7 @@ static uint8_t mikeyRead(struct Lynx* l, uint8_t at) {
 	case 0x8B:
 		// The pins as read: the cartridge data line and audio-in follow what was written, the
 		// rest say no power fault and no expansion
-		return (l->iodat & l->iodir) | (~l->iodir & 0x05);
+		return (l->iodat & l->iodir) | (~l->iodir & (0x0D | (l->eepromDo ? 0x10 : 0)));
 	case 0x8C:
 		// The serial port: ready to send, nothing received
 		return 0xA0;
@@ -962,6 +1053,9 @@ static void power(struct Lynx* l) {
 	l->strobe = false;
 	l->sprsys = 0;
 	l->mstereo = 0;
+	l->eepromState = 0;
+	l->eepromDo = true;
+	l->eepromWritable = false;
 	l->cpu.s = 0xFF;
 	l->cpu.p = FLAG_I | FLAG_U;
 	lynxCpuReset(l, &l->cpu);
@@ -983,7 +1077,14 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 		memcpy(l->boot, game->bios, 0x200);
 	}
 	unsigned pageSize = 0;
+	// Every cartridge gets a 93C46 unless its header names a bigger chip
+	l->eepromBits = 6;
+	memset(l->eeprom, 0xFF, sizeof(l->eeprom));
 	if (size > 64 && !memcmp(data, "LYNX", 4)) {
+		static const uint8_t bits[6] = { 6, 6, 8, 8, 10, 10 };
+		if ((data[60] & 7) < 6) {
+			l->eepromBits = bits[data[60] & 7];
+		}
 		pageSize = data[4] | data[5] << 8;
 		data += 64;
 		size -= 64;
@@ -1049,7 +1150,16 @@ static void run(void* console, const struct AtrInput* input) {
 	l->frameDone = false;
 	// A frame ends when timer 2 says so; with the display's timers stopped, after a 60th of a
 	// second
+	static int trace = -1;
+	if (trace < 0) {
+		trace = getenv("ATR_TRACE") ? atoi(getenv("ATR_TRACE")) : 0;
+	}
 	while (!l->frameDone && l->ticks - l->frameStart < 16000000 / 50) {
+		if (trace > 0) {
+			trace--;
+			fprintf(stderr, "%04X a%02X x%02X y%02X s%02X p%02X irq%02X map%02X\n", l->cpu.pc, l->cpu.a, l->cpu.x, l->cpu.y,
+				l->cpu.s, l->cpu.p, l->irqs, l->mapctl);
+		}
 		lynxCpuStep(l, &l->cpu);
 		timers(l);
 	}
@@ -1099,8 +1209,9 @@ static bool stateLoad(void* console, const uint8_t* data, size_t size) {
 
 static uint8_t* memory(void* console, enum AtrMemory which, size_t* size) {
 	struct Lynx* l = console;
-	if (which != ATR_MEMORY_RAM) {
-		return NULL;
+	if (which == ATR_MEMORY_SAVE) {
+		*size = (size_t) 2 << l->eepromBits;
+		return (uint8_t*) l->eeprom;
 	}
 	*size = sizeof(l->ram);
 	return l->ram;
