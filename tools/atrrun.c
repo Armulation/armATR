@@ -14,6 +14,7 @@
 //   --region ntsc|pal|secam
 //   --ppm <file>                   the last frame as a picture
 //   --ppm-every <n> <prefix>       every nth frame as <prefix>NNNNN.ppm
+//   --ppm-range <a> <b> <prefix>   every frame from the ath to the bth
 //   --wav <file>                   the sound
 //   --hash-every <n>               a line with the frame's hash every n frames
 //   --input <file>                 lines of "frame port buttons x y" or "frame console bits" (hex
@@ -101,7 +102,7 @@ int main(int argc, char** argv) {
 	const char* inputPath = NULL;
 	const char* dump = NULL;
 	const char* systemName = NULL;
-	long frames = 60, hashEvery = 0, ppmEvery = 0;
+	long frames = 60, hashEvery = 0, ppmEvery = 0, ppmFrom = 0, ppmTo = -1;
 	bool stateCheck = false, framesGiven = false;
 	enum AtrRegion region = ATR_REGION_AUTO;
 	for (int i = 1; i < argc; i++) {
@@ -117,6 +118,10 @@ int main(int argc, char** argv) {
 			ppm = argv[++i];
 		} else if (!strcmp(a, "--ppm-every") && i + 2 < argc) {
 			ppmEvery = atol(argv[++i]);
+			ppmPrefix = argv[++i];
+		} else if (!strcmp(a, "--ppm-range") && i + 3 < argc) {
+			ppmFrom = atol(argv[++i]);
+			ppmTo = atol(argv[++i]);
 			ppmPrefix = argv[++i];
 		} else if (!strcmp(a, "--wav") && i + 1 < argc) {
 			wav = argv[++i];
@@ -247,7 +252,7 @@ int main(int argc, char** argv) {
 		if (hashEvery && (frame + 1) % hashEvery == 0) {
 			printf("frame %ld %016llx\n", frame + 1, (unsigned long long) frameHash(&video));
 		}
-		if (ppmEvery && (frame + 1) % ppmEvery == 0) {
+		if ((ppmEvery && (frame + 1) % ppmEvery == 0) || (frame + 1 >= ppmFrom && frame + 1 <= ppmTo)) {
 			char file[1024];
 			snprintf(file, sizeof(file), "%s%05ld.ppm", ppmPrefix, frame + 1);
 			writePpm(file, &video);

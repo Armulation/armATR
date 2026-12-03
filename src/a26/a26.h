@@ -1,0 +1,161 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARMATR_A26_H
+#define ARMATR_A26_H
+
+#include "atr.h"
+#include "common/blip.h"
+#include "common/riot.h"
+#include "common/tiasound.h"
+#include "cpu/m6502.h"
+
+// The Atari 2600: a 6507, the TIA and a RIOT. The CPU runs a cycle at a time, and the TIA three
+// colour clocks for each, so every register write lands on the clock it would on the console.
+
+// AtrPort.buttons for a joystick; a paddle pair reads x and y (-32768 fully clockwise) and the two
+// fire buttons A26_FIRE and A26_FIRE_B; a keypad has its twelve keys from A26_KEY up (1 2 3, 4 5 6,
+// 7 8 9, * 0 #)
+enum {
+	A26_UP = 1, A26_DOWN = 2, A26_LEFT = 4, A26_RIGHT = 8, A26_FIRE = 16, A26_FIRE_B = 32, A26_FIRE_C = 64,
+	A26_KEY = 1 << 8
+};
+// AtrInput.console
+enum {
+	A26_RESET = 1, A26_SELECT = 2, A26_BW = 4, A26_LEFT_PRO = 8, A26_RIGHT_PRO = 16
+};
+
+enum { TIA_LINE = 228, TIA_HBLANK = 68, TIA_WIDTH = 160, A26_MAX_LINES = 400 };
+
+enum A26Controller { A26_JOYSTICK, A26_PADDLES, A26_KEYPAD, A26_DRIVING, A26_GENESIS };
+
+// A player, missile or ball: a counter around the 160 visible clocks that starts a copy of the
+// object where NUSIZ's decodes say, and the copy being drawn
+struct TiaObject {
+	uint8_t counter;
+	bool rendering;
+	// Clocks since the copy's start was decoded, from a negative latency; pixels come out from 0
+	int8_t render;
+	uint8_t sample, copy;
+	// Players: clocks per pixel, the size NUSIZ last asked for and when it takes over
+	uint8_t divider, dividerPending, trip;
+	int8_t dividerChange;
+	// Missiles and ball: the width, and the width a clock during HMOVE's ripple leaves
+	uint8_t width, effectiveWidth;
+	uint8_t decodes;
+	// HMOVE: the extra clocks wanted, and whether they are still coming
+	uint8_t hmClocks;
+	bool moving;
+	// The object's output on the clock just run
+	bool on;
+	uint8_t lastMove;
+};
+
+struct Tia {
+	// The horizontal counter (0-227), its shift after RSYNC, and the line of the frame
+	int hctr, hctrDelta, line;
+	bool hblank, extendedHblank;
+	bool movement;
+	uint8_t movementClock;
+	struct TiaObject p[2], m[2], bl;
+	// Players' graphics: new and old (VDEL) copies, and the pattern in drawing order
+	uint8_t grpNew[2], grpOld[2], pattern[2];
+	bool vdel[2], reflect[2];
+	bool enam[2], resmp[2];
+	bool enablNew, enablOld, vdelBl;
+	uint32_t pf;
+	uint8_t pf0, pf1, pf2;
+	bool pfReflect, pfReflectLatched, pfOn, score, pfPriority;
+	uint8_t colup[2], colupf, colubk;
+	uint16_t collisions;
+	bool vsync, vblank, dump, latch;
+	// Writes waiting their few clocks to take effect
+	struct {
+		uint8_t reg, value;
+		int8_t delay;
+	} queue[16];
+	int queued;
+	// INPT4 and INPT5 latches, and when each paddle capacitor began charging
+	bool latched[2];
+	uint64_t chargeStart;
+	uint64_t clock;
+	struct TiaSound sound;
+	int soundLevel;
+	uint32_t frameClock;
+};
+
+struct A26Cart {
+	const uint8_t* rom;
+	uint32_t size;
+	int scheme;
+	// The ROM offset mapped at each 1K of $1000-$1FFF
+	uint32_t slice[4];
+	uint16_t bank;
+	bool superchip, ramOn;
+	uint8_t ramPage;
+	// FE: the access after one to $01FE picks the bank
+	bool feArmed;
+	uint8_t ram[2048];
+	// DPC (Pitfall II): data fetchers, the random number generator and the music clock
+	uint8_t dpcTop[8], dpcBottom[8], dpcFlag[8];
+	uint16_t dpcCounter[8];
+	uint8_t dpcRandom;
+	bool dpcMusic[8];
+	uint32_t dpcClock;
+	// Supercharger: its 6K of RAM in three banks, the ROM, and the load being read
+	uint8_t arRam[3][2048];
+	uint8_t arRom[2048];
+	uint8_t arControl, arData;
+	uint8_t arPending;
+	uint32_t arTransitions;
+	uint16_t arLastAddress;
+	bool arWriteEnable, arPower;
+	uint8_t arLoad;
+};
+
+struct A26 {
+	struct M6502 cpu;
+	struct Riot riot;
+	struct Tia tia;
+	struct A26Cart cart;
+	uint8_t bus;
+	uint16_t lastAddress;
+	bool lastWrite, wsync;
+	struct AtrInput input;
+	enum A26Controller controller[2];
+	bool swapPorts;
+	bool pal, palColors;
+	// The frame being drawn as colour numbers, and the last whole one as pixels
+	uint8_t lines[A26_MAX_LINES][TIA_WIDTH];
+	uint32_t pixels[A26_MAX_LINES * TIA_WIDTH];
+	uint32_t palette[256];
+	int frameLines, lastLines, firstLine, height;
+	int detect, detectPal;
+	bool frameDone;
+	uint64_t frames;
+	struct Blip blip;
+	uint8_t* romCopy;
+};
+
+// tia.c
+void tiaReset(struct A26* a);
+void tiaClocks(struct A26* a, int clocks);
+uint8_t tiaRead(struct A26* a, uint16_t address);
+void tiaWrite(struct A26* a, uint16_t address, uint8_t value);
+
+// cart.c
+bool a26CartLoad(struct A26* a, const uint8_t* rom, size_t size, const char* name, char* error, size_t errorSize);
+void a26CartReset(struct A26* a);
+// Every bus access passes the cartridge; a read gives ROM or RAM when the cartridge answers
+// (*driven) and a write may be the data or a bankswitch
+uint8_t a26CartRead(struct A26* a, uint16_t address, bool* driven);
+void a26CartWrite(struct A26* a, uint16_t address, uint8_t value);
+// Called for accesses below $1000 too: some boards watch the whole bus
+void a26CartWatch(struct A26* a, uint16_t address, uint8_t value);
+const char* a26CartName(const struct A26* a);
+// Starts a game that needs no reset vector (a Supercharger load); false for any other
+bool a26CartStart(struct A26* a);
+// A board's own sound, 0-15
+int a26CartSound(const struct A26* a);
+
+#endif

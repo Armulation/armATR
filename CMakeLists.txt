@@ -29,3 +29,10 @@ target_link_libraries(atrrun armatr)
 add_executable(sst tests/sst.c)
 target_include_directories(sst PRIVATE src)
 target_compile_options(sst PRIVATE -Wno-unused-function)
+
+# retrorun: any libretro core, headless, for the comparisons with the reference emulators
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../armNES/shared/libretro/libretro.h)
+	add_executable(retrorun tools/retrorun.c)
+	target_link_libraries(retrorun dl)
+	target_compile_options(retrorun PRIVATE -Wno-unused-parameter)
+endif()
