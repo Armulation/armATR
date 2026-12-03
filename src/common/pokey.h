@@ -17,6 +17,8 @@ struct Pokey {
 	uint32_t poly17;
 	uint16_t poly9;
 	uint8_t poly5, poly4;
+	// Cycles since init mode began (counting to 16)
+	uint8_t shutOff;
 	// The 64 kHz and 15 kHz dividers, and each channel's counter and output flip-flops
 	uint8_t div64, div15;
 	int32_t counter[4];

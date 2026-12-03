@@ -177,6 +177,7 @@ static int nextRow(struct A8* a) {
 	uint8_t ir = anticRead(a, n->dlist);
 	n->dlist = (n->dlist & 0xFC00) | ((n->dlist + 1) & 0x3FF);
 	cost++;
+	a->dma[1] = 1;
 	uint8_t mode = ir & 15;
 	n->instruction = ir;
 	n->rowDli = ir & 0x80;
@@ -190,6 +191,7 @@ static int nextRow(struct A8* a) {
 		uint16_t to = low | anticRead(a, (n->dlist & 0xFC00) | ((n->dlist + 1) & 0x3FF)) << 8;
 		n->dlist = to;
 		cost += 2;
+		a->dma[6] = a->dma[7] = 1;
 		n->rowLast = 0;
 		if (ir & 0x40) {
 			// Jump and wait for the vertical blank: blank lines until then
@@ -201,6 +203,7 @@ static int nextRow(struct A8* a) {
 			n->scan = low | anticRead(a, (n->dlist & 0xFC00) | ((n->dlist + 1) & 0x3FF)) << 8;
 			n->dlist = (n->dlist & 0xFC00) | ((n->dlist + 2) & 0x3FF);
 			cost += 2;
+			a->dma[6] = a->dma[7] = 1;
 		}
 		n->rowLast = modeHeight[mode] - 1;
 		scrolls = ir & 0x20;
@@ -413,17 +416,64 @@ static void sound(struct A8* a) {
 	}
 }
 
+// The cycles ANTIC takes on this line, after Altirra's map: the missiles at 0, the display list at
+// 1 (and its address at 6 and 7), the players at 2-5; the playfield's names or bitmap on a row's
+// first line every 2, 4 or 8 cycles from where the width and HSCROL start them, a text mode's
+// character data three cycles after each name on every line; none after 105; and nine refresh
+// cycles every 4 from 25, each on the next free cycle
+static void dmaMap(struct A8* a, bool firstLine) {
+	struct Antic* n = &a->antic;
+	uint8_t* map = a->dma;
+	uint8_t mode = n->instruction & 15;
+	if ((n->dmactl & 0x0C) && n->line >= FIRST_LINE && n->line < 248) {
+		map[0] = 1;
+	}
+	if ((n->dmactl & 0x08) && n->line >= FIRST_LINE && n->line < 248) {
+		map[2] = map[3] = map[4] = map[5] = 1;
+	}
+	int width = n->dmactl & 3;
+	if (mode >= 2 && width && n->rowBytes) {
+		bool scrolls = n->instruction & 0x10;
+		if (scrolls && width < 3) {
+			width++;
+		}
+		static const int offsets[4] = { 0, 8, 0, -8 }, lengths[4] = { 0, 64, 80, 96 };
+		int start = (mode < 8 ? 18 : 20) + offsets[width] + (scrolls ? (n->hscrol & 15) >> 1 : 0);
+		int end = start + lengths[width];
+		int step = mode == 8 || mode == 9 ? 8 : mode == 6 || mode == 7 || (mode >= 10 && mode <= 12) ? 4 : 2;
+		if (firstLine) {
+			for (int c = start; c < end && c < 106; c += step) {
+				map[c] = 1;
+			}
+		}
+		if (mode <= 7) {
+			for (int c = start + 3; c < end + 3 && c < 106; c += step) {
+				map[c] = 1;
+			}
+		}
+	}
+	int r = 24;
+	for (int x = 25; x < 61; x += 4) {
+		if (r >= x) {
+			continue;
+		}
+		for (r = x; r < 107; r++) {
+			if (!map[r]) {
+				map[r++] = 1;
+				break;
+			}
+		}
+	}
+}
+
 static void lineStart(struct A8* a) {
 	struct Antic* n = &a->antic;
-	a->stolen = 9;
+	memset(a->dma, 0, sizeof(a->dma));
 	a->pfReady = false;
 	a->drawnClock = LEFT_CLOCK;
 	if (n->line == 248) {
 		// The vertical blank: the display list waits for the next frame
-		n->nmist = (n->nmist & 0x20) | 0x40;
-		if (n->nmien & 0x40) {
-			a->cpu.nmi = true;
-		}
+		a->nmiLine = 0x40;
 	}
 	if (n->line < FIRST_LINE || n->line >= 248) {
 		n->instruction = 0;
@@ -433,42 +483,29 @@ static void lineStart(struct A8* a) {
 			n->vscrolling = false;
 			n->rowLine = n->rowLast = 0;
 		}
+		dmaMap(a, false);
 		return;
 	}
+	bool firstLine = false;
 	if (n->line == FIRST_LINE || n->rowLine >= n->rowLast) {
-		a->stolen += nextRow(a);
+		firstLine = nextRow(a) > 0;
 	} else {
 		n->rowLine++;
-		// Character modes fetch their glyphs' rows again on every line
-		uint8_t mode = n->instruction & 15;
-		if (mode >= 2 && mode <= 7) {
-			a->stolen += n->rowBytes;
-		}
 	}
-	uint8_t mode = n->instruction & 15;
-	if (mode >= 2 && mode <= 7 && n->rowLine == (n->vscrolling ? n->rowLine : 0)) {
-		a->stolen += 0;
-	}
-	a->stolen += spriteDma(a);
-	if (a->stolen > 105) {
-		a->stolen = 105;
-	}
+	spriteDma(a);
+	dmaMap(a, firstLine);
 	// A display list interrupt comes on the last line of its row
 	if (n->rowDli && n->rowLine == n->rowLast && !n->waitVblank) {
-		n->nmist = (n->nmist & 0x20) | 0x80;
-		if (n->nmien & 0x80) {
-			a->cpu.nmi = true;
-		}
+		a->nmiLine = 0x80;
 	}
 }
 
 enum { LINE_END_CLOCK = LEFT_CLOCK + WIDTH / 2 };
 
-// Drawing a line as the beam goes, so a register changed partway along shows from there, needs
-// ANTIC's fetches on the cycles they take on the console; with them taken as one block at the
-// start of the line, a write lands at the wrong place along it. Until then a line is drawn whole
-// at cycle 104, and a change shows from the next line.
-enum { MIDLINE = 0 };
+// A line is drawn as the beam goes, so a register changed partway along shows from there (the CPU
+// runs on the cycles ANTIC leaves it, so its writes land where they do on the console). Off, a
+// line is drawn whole at cycle 104 and a change shows from the next line.
+enum { MIDLINE = 1 };
 
 // Draws the line up to a colour clock: before a register that changes the picture is written, so
 // a change partway along a line shows from where the beam is
@@ -494,39 +531,32 @@ static void lineDraw(struct A8* a) {
 	catchUp(a, LINE_END_CLOCK);
 }
 
-// One CPU cycle. ANTIC's stolen cycles are taken as a block at the start of the line.
-static inline void cycle(struct A8* a) {
-	if (a->wsync) {
-		// WSYNC stops the CPU until cycle 104 of the line
-		a->wsync = false;
-		while (a->cycle != 104) {
-			a->cycle++;
-			pokeyClock(&a->pokey);
-			if (a->cycle >= LINE_CYCLES) {
-				lineDraw(a);
-				a->cycle = 0;
-				if (++a->antic.line >= a->lines) {
-					a->antic.line = 0;
-					a->frameStart += (uint64_t) a->lines * LINE_CYCLES;
-					a->frameDone = true;
-				}
-				lineStart(a);
-			}
-		}
-		sound(a);
-	}
-	if (a->cycle == 0 && a->stolen) {
-		for (int i = 0; i < a->stolen; i++) {
-			pokeyClock(&a->pokey);
-		}
-		a->cycle = a->stolen;
-		a->stolen = 0;
-		sound(a);
-	}
+// One machine cycle passes
+static inline void tick(struct A8* a) {
 	if (!MIDLINE && a->cycle >= 104) {
 		lineDraw(a);
 	}
 	a->cycle++;
+	if (a->nmiLine && a->cycle >= 7 && a->cycle <= 9) {
+		// The vertical blank and display list interrupts: NMIST shows them at cycle 7, and the
+		// NMI comes at cycle 8 if NMIEN allowed it at 7, or at 9 if it was written on 7
+		struct Antic* n = &a->antic;
+		if (a->cycle == 7) {
+			n->nmist = (n->nmist & 0x20) | a->nmiLine;
+			a->nmiEarly = n->nmien;
+		} else if (a->cycle == 8) {
+			if (a->nmiLine & a->nmiEarly) {
+				a->cpu.nmi = true;
+				a->nmiLine = 0;
+			}
+			a->nmiEarly = n->nmien;
+		} else {
+			if (a->nmiLine & a->nmiEarly) {
+				a->cpu.nmi = true;
+			}
+			a->nmiLine = 0;
+		}
+	}
 	int before = a->pokey.level;
 	pokeyClock(&a->pokey);
 	if (a->pokey.level != before) {
@@ -548,6 +578,28 @@ static inline void cycle(struct A8* a) {
 	}
 	if (a->tape && a8Now(a) >= a->tapeState.next) {
 		a8TapeTick(a);
+	}
+}
+
+// One CPU cycle. WSYNC pulls RDY two cycles after the write, but not on a write cycle, which RDY
+// can't stop (so a read-modify-write of WSYNC finishes first); the CPU then waits for cycle 105.
+// ANTIC's fetch cycles hold it too, on reads and writes alike (the 6502C's HALT stops it either
+// way), until a cycle of its own comes.
+static inline void cycle(struct A8* a, bool read) {
+	if (a->wsyncAt && read && a8Now(a) + 1 >= a->wsyncAt) {
+		a->wsyncAt = 0;
+		if (a->cycle != 104) {
+			while (a->cycle != 104) {
+				tick(a);
+			}
+			// The held cycle repeats, sampling the interrupt lines each time: one raised while
+			// it waited counts as seen a cycle before this one ends
+			a->cpu.intNow = a->cpu.nmi || (a->cpu.irq && !(a->cpu.p & FLAG_I));
+		}
+	}
+	tick(a);
+	while (a->dma[a->cycle]) {
+		tick(a);
 	}
 }
 
@@ -802,11 +854,24 @@ static void bountyBob(struct A8* a, uint16_t address) {
 	}
 }
 
+// VCOUNT moves on to the next line's count at cycle 111, and on the frame's last line reads its
+// count there for a cycle before it goes to 0
+static uint8_t vcount(const struct A8* a) {
+	int line = a->antic.line;
+	if (a->cycle >= 111) {
+		line++;
+		if (line >= a->lines && a->cycle >= 112) {
+			line = 0;
+		}
+	}
+	return (uint8_t) (line >> 1);
+}
+
 static uint8_t anticRegRead(struct A8* a, uint16_t address) {
 	struct Antic* n = &a->antic;
 	switch (address & 15) {
 	case 11:
-		return n->line >> 1;
+		return vcount(a);
 	case 15:
 		return n->nmist | 0x1F;
 	default:
@@ -841,7 +906,7 @@ static uint8_t computerRead(struct A8* a, uint16_t address) {
 }
 
 static inline uint8_t busRead(struct A8* a, uint16_t address) {
-	cycle(a);
+	cycle(a, true);
 	uint8_t value;
 	if (a->computer) {
 		value = computerRead(a, address);
@@ -856,7 +921,7 @@ static inline uint8_t busRead(struct A8* a, uint16_t address) {
 		struct Antic* n = &a->antic;
 		switch (address & 15) {
 		case 11:
-			value = n->line >> 1;
+			value = vcount(a);
 			break;
 		case 15:
 			value = n->nmist | 0x1F;
@@ -930,7 +995,7 @@ static void computerWrite(struct A8* a, uint16_t address, uint8_t value) {
 }
 
 static inline void busWrite(struct A8* a, uint16_t address, uint8_t value) {
-	cycle(a);
+	cycle(a, false);
 	a->bus = value;
 	if (a->computer) {
 		computerWrite(a, address, value);
@@ -981,13 +1046,17 @@ static void anticWrite(struct A8* a, uint16_t address, uint8_t value) {
 			n->chbase = value;
 			break;
 		case 10:
-			a->wsync = true;
+			// A second write while one waits counts only on cycle 104 (as Altirra has it)
+			if (!a->wsyncAt || (a8Now(a) + 1 == a->wsyncAt && a->cycle == 104)) {
+				a->wsyncAt = a8Now(a) + 2;
+			}
 			break;
 		case 14:
 			n->nmien = value;
 			break;
 		case 15:
-			n->nmist = 0x1F;
+			// NMIRES on cycle 7 doesn't clear the interrupt NMIST is showing then
+			n->nmist = 0x1F | (a->cycle == 7 ? a->nmiLine : 0);
 			break;
 		}
 	}
@@ -1148,8 +1217,7 @@ static void power(struct A8* a) {
 	pokeyReset(&a->pokey);
 	a->antic.nmist = 0x1F;
 	a->cycle = 0;
-	a->stolen = 0;
-	a->wsync = false;
+	a->wsyncAt = 0;
 	a->cpu.s = 0xFD;
 	a->cpu.p = FLAG_I | FLAG_U;
 	memset(&a->pia, 0, sizeof(a->pia));
@@ -1305,7 +1373,10 @@ static void* createComputer(const struct AtrGame* game, char* error, size_t erro
 	const uint8_t* data = game->data;
 	size_t size = game->size;
 	bool tape = size >= 8 && !memcmp(data, "FUJI", 4);
-	bool xex = !tape && size >= 6 && data[0] == 0xFF && data[1] == 0xFF;
+	// A program file starts $FF $FF, but so can a bare cartridge image (Kaboom!'s does): one the
+	// size of a cartridge is a program only when its name says so
+	bool xex = !tape && size >= 6 && data[0] == 0xFF && data[1] == 0xFF
+		&& (size % 0x2000 || nameHas(game->name, ".xex") || nameHas(game->name, ".com") || nameHas(game->name, ".exe"));
 	bool disk = !xex && !tape && ((size >= 16 && data[0] == 0x96 && data[1] == 0x02) || (size >= 16 && !memcmp(data, "AT8X", 4))
 		|| (size % 128 == 0 && size >= 92160 && size <= 0x200000 && !(size == 0x20000 || size == 0x40000)));
 	if (tape) {

@@ -46,7 +46,7 @@ static void pulse(struct Pokey* p, int i) {
 		} else if (c & 0x40) {
 			p->output[i] = p->poly4 & 1;
 		} else {
-			p->output[i] = p->audctl & AUDCTL_POLY9 ? p->poly9 & 1 : p->poly17 & 1;
+			p->output[i] = p->audctl & AUDCTL_POLY9 ? p->poly9 & 1 : p->poly17 >> 8 & 1;
 		}
 	}
 	if (i == 2) {
@@ -73,15 +73,27 @@ static void reload(struct Pokey* p, int i) {
 	}
 }
 
-void pokeyClock(struct Pokey* p) {
-	if ((p->skctl & 3) == 0) {
-		// Held in reset: the counters and polynomials stand still
-		return;
-	}
+// The 9- and 17-bit generators are XNOR shift registers, cleared on leaving init mode; RANDOM reads
+// the 17-bit one's bits 8-15 (or the 9-bit one's 0-7) inverted (after Altirra, which checked it
+// against the console)
+static void stepPolys(struct Pokey* p) {
 	p->poly4 = p->poly4 >> 1 | ((p->poly4 ^ p->poly4 >> 1) & 1) << 3;
 	p->poly5 = p->poly5 >> 1 | ((p->poly5 ^ p->poly5 >> 2) & 1) << 4;
-	p->poly9 = p->poly9 >> 1 | ((p->poly9 ^ p->poly9 >> 5) & 1) << 8;
-	p->poly17 = p->poly17 >> 1 | ((p->poly17 ^ p->poly17 >> 5) & 1) << 16;
+	p->poly9 = (p->poly9 >> 1) + (~((p->poly9 << 8) ^ (p->poly9 << 3)) & 0x100);
+	p->poly17 = (p->poly17 >> 1) + (~((p->poly17 << 16) ^ (p->poly17 << 11)) & 0x10000);
+}
+
+void pokeyClock(struct Pokey* p) {
+	if ((p->skctl & 3) == 0) {
+		// Held in reset: the counters stand still, and the generators shift on for the few
+		// cycles it takes the reset to reach them (RANDOM fills with ones meanwhile)
+		if (p->shutOff < 16) {
+			p->shutOff++;
+			stepPolys(p);
+		}
+		return;
+	}
+	stepPolys(p);
 	bool base;
 	if (++p->div64 >= 28) {
 		p->div64 = 0;
@@ -154,8 +166,16 @@ uint8_t pokeyRead(struct Pokey* p, uint16_t address) {
 	case 9:
 		return p->kbcode;
 	case 10:
-		// RANDOM: the high bits of the 17-bit (or 9-bit) counter
-		return p->audctl & AUDCTL_POLY9 ? (uint8_t) p->poly9 : (uint8_t) (p->poly17 >> 9);
+		// RANDOM: the generator's bits inverted; in init mode ones fill it from the top a cycle
+		// at a time, from two cycles in
+		uint8_t fill = 0;
+		if (!(p->skctl & 3)) {
+			if (p->shutOff > 10) {
+				return 0xFF;
+			}
+			fill = (uint8_t) (0xFFE00 >> p->shutOff);
+		}
+		return (uint8_t) ~(p->audctl & AUDCTL_POLY9 ? p->poly9 : p->poly17 >> 8) | fill;
 	case 13:
 		return p->serin;
 	case 14:
@@ -228,6 +248,16 @@ void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value) {
 		p->irqst |= (uint8_t) ~value & 0xF7;
 		break;
 	case 15:
+		if (!(value & 3) && (p->skctl & 3)) {
+			// Into init mode
+			p->shutOff = 0;
+		} else if ((value & 3) && !(p->skctl & 3)) {
+			// Out of it: the generators start from zero, and the 64 kHz and 15 kHz clocks tick
+			// 22 and 81 cycles on
+			p->poly9 = p->poly17 = 0;
+			p->div64 = 28 - 22;
+			p->div15 = 114 - 81;
+		}
 		p->skctl = value;
 		break;
 	}

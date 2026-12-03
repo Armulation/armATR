@@ -143,13 +143,18 @@ struct A8 {
 	uint8_t cartBank;
 	bool cartOff;
 	uint8_t bus;
-	// The line: its cycle, and how many of the cycles left are ANTIC's
-	int cycle, stolen;
+	// The line: its cycle, and which of its cycles ANTIC takes for its fetches (the CPU waits)
+	int cycle;
+	uint8_t dma[116];
 	// Machine cycles from power on to the start of this frame (a8Now gives the cycle now)
 	uint64_t frameStart;
 	// The computers hold Option through start-up so the XL's BASIC stays off
 	int holdOption;
-	bool wsync, frameDone;
+	bool frameDone;
+	// The interrupt this line raises at cycle 8 (NMIST's bit), or 0
+	uint8_t nmiLine, nmiEarly;
+	// When a WSYNC write's hold begins (machine time), or 0
+	uint64_t wsyncAt;
 	// The line being shown: its playfield once made, and how far along it is drawn (colour clock)
 	struct Playfield pf;
 	bool pfReady;
