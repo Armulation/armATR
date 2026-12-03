@@ -1180,12 +1180,15 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 	if (homebrew) {
 		// A program for RAM: loaded where its header says and started there, with the hardware
 		// as the boot ROM would leave it
+		// The header's length counts the header itself, which stays out of memory
 		uint16_t load = data[2] << 8 | data[3];
 		uint16_t length = data[4] << 8 | data[5];
+		memset(l->ram, 0, sizeof(l->ram));
 		for (size_t i = 10; i < size && i < length; i++) {
 			l->ram[(uint16_t) (load + i - 10)] = data[i];
 		}
 		l->cpu.pc = load;
+		l->cpu.p = 0x34;
 		l->mapctl = 0;
 		l->timer[0].backup = 158;
 		l->timer[0].control = 0x18;
