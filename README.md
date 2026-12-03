@@ -13,10 +13,10 @@ was checked and how.
 | Part | State |
 |---|---|
 | 6502 (NMOS with undocumented opcodes, 65C02s) | Passes SingleStepTests in full, cycle by cycle |
-| Atari 2600 | 942 game files run. Against Stella at one frame of each: 429 identical, 754 within 1% (the rest are mostly games in a different state, since Stella starts with random memory). Not working: DPC+ (ARM) boards. No paddle, keypad or driving controller is chosen automatically. |
-| Atari 7800 | 375 files run; 42 showed a blank or two-colour screen at the frame sampled, most of them text screens or scene changes. No BIOS, High Score Cart, XM, SOUPER, banksets or YM2151. Not compared with a reference emulator. |
-| Atari 5200 | 182 files run with the BIOS; 17 showed a blank or two-colour screen at the frame sampled. Bounty Bob Strikes Back shows garbage. A scan line is drawn whole, so mid-line register changes are not shown. Not compared with a reference emulator. |
-| Atari Lynx | 843 files run with the boot ROM; 25 (homebrew, mostly) were blank at the frame sampled. Sprites are drawn at once, with their time charged afterwards; no ComLynx, no display rotation. lynx-tests has not been run. |
+| Atari 2600 | 941 of 942 files run (two are sound demos with a black screen, as in Stella). Against Stella at frame 400: 486 identical, 791 within 1%; the rest mostly differ in game state. Controllers are told from the game's code and Stella's per-game facts. Not working: Punch Out demake (DPC+, needs an ARM core). |
+| Atari 7800 | All games run, including SOUPER (Rikki & Vikki) and the XM homebrew. Not working: Pole Position II (beta), Rampart (proto, waits on an input it never gets), the two diagnostic carts and the development card. No BIOS, High Score Cart or YM2151 yet. Not compared with a reference emulator. |
+| Atari 5200 | All 181 games run with the BIOS, Bounty Bob Strikes Back included. A scan line is drawn whole, so mid-line register changes are not shown. Not compared with a reference emulator. |
+| Atari Lynx | Against Gearlynx at frame 1500 of 737 cartridges: 382 identical, 468 within 1%; the rest mostly differ in game state. Sideways games are turned; the UART loops back as on a lone Lynx (no link to a second one). Not working: Grime 6502 and MultiPong 1k (BLL demos), and the cut-short .lnx of Rapid Racer (its .lyx works). |
 
 There is no frontend yet: a libretro core and the Armulators app come next. The 5200 needs
 `5200.rom` and the Lynx `lynxboot.img` (`atrrun --bios`). A bare `.bin` is taken for a 2600 game
