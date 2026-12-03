@@ -66,9 +66,18 @@ struct Lynx {
 	uint32_t suzyAccesses;
 	// The cartridge: a shift register picks the page, a counter the byte within it
 	uint8_t* cart;
-	uint32_t cartSize, cartMask;
-	uint8_t shifter, pageShift;
-	uint16_t counter, countMask;
+	uint32_t cartSize;
+	uint8_t shifter;
+	uint16_t counter;
+	// Each of the two banks (CART0 and CART1 strobes): where it starts in the image, its size and
+	// its page size as a shift; with AUDIN banking a second pair follows the first, picked by
+	// the AUDIN pin
+	uint32_t bankStart[4], bankSize[4];
+	uint8_t bankShift[4];
+	bool audinBanking;
+	// 0 none, 1 left, 2 right, 3 180
+	uint8_t rotation;
+	uint32_t rotated[WIDTH * HEIGHT];
 	bool strobe, addressData;
 	// The cartridge's serial EEPROM (a 93Cx6): chip select and clock are two of the byte counter's
 	// bits, data in and out share the AUDIN pin
@@ -647,9 +656,16 @@ static void eeprom(struct Lynx* l) {
 	}
 }
 
-static uint8_t cartRead(struct Lynx* l) {
-	uint32_t address = ((uint32_t) l->shifter << l->pageShift) + (l->counter & l->countMask);
-	uint8_t value = l->cart ? l->cart[address & l->cartMask] : 0xFF;
+static uint8_t cartRead(struct Lynx* l, int bank) {
+	if (l->audinBanking && (l->iodir & 0x10) && (l->iodat & 0x10)) {
+		bank += 2;
+	}
+	uint8_t value = 0xFF;
+	if (l->cart && l->bankSize[bank]) {
+		uint8_t shift = l->bankShift[bank];
+		uint32_t address = ((uint32_t) l->shifter << shift) + (l->counter & ((1u << shift) - 1));
+		value = l->cart[l->bankStart[bank] + address % l->bankSize[bank]];
+	}
 	if (!l->strobe) {
 		l->counter = (l->counter + 1) & 0x7FF;
 		eeprom(l);
@@ -703,7 +719,7 @@ static uint8_t suzyRead(struct Lynx* l, uint8_t at) {
 		return l->input.port[0].buttons & LYNX_PAUSE ? 1 : 0;
 	case 0xB2:
 	case 0xB3:
-		return cartRead(l);
+		return cartRead(l, at - 0xB2);
 	default:
 		return 0xFF;
 	}
@@ -1018,6 +1034,8 @@ static inline uint8_t busRead(struct Lynx* l, uint16_t address) {
 	if (address >= 0xFC00) {
 		if (address < 0xFD00) {
 			if (!(l->mapctl & 1)) {
+				// Suzy's registers answer three ticks late; a cartridge byte takes seven more
+				l->ticks += (address & 0xFE) == 0xB2 ? 7 : 3;
 				return suzyRead(l, address);
 			}
 		} else if (address < 0xFE00) {
@@ -1110,8 +1128,8 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 	if (game->bios && game->biosSize == 0x200) {
 		memcpy(l->boot, game->bios, 0x200);
 	}
-	unsigned pageSize = 0;
-	// Every cartridge gets a 93C46 unless its header names a bigger chip
+	unsigned pageSize[2] = { 0, 0 };
+	// Every cartridge gets a 93C46 unless its header or the table names another chip
 	l->eepromBits = 6;
 	memset(l->eeprom, 0xFF, sizeof(l->eeprom));
 	if (size > 64 && !memcmp(data, "LYNX", 4)) {
@@ -1119,9 +1137,42 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 		if ((data[60] & 7) < 6) {
 			l->eepromBits = bits[data[60] & 7];
 		}
-		pageSize = data[4] | data[5] << 8;
+		pageSize[0] = data[4] | data[5] << 8;
+		pageSize[1] = data[6] | data[7] << 8;
+		l->rotation = data[58] == 1 ? 1 : data[58] == 2 ? 2 : 0;
 		data += 64;
 		size -= 64;
+	}
+	// What the table knows of the game overrides the header
+	uint32_t crc = 0xFFFFFFFFu;
+	for (size_t i = 0; i < size; i++) {
+		crc ^= data[i];
+		for (int bit = 0; bit < 8; bit++) {
+			crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0);
+		}
+	}
+	crc = ~crc;
+	static const struct {
+		uint32_t crc;
+		uint16_t bank0, bank1, flags;
+	} games[] = {
+#include "games.inc"
+	};
+	for (size_t i = 0; i < sizeof(games) / sizeof(games[0]); i++) {
+		if (games[i].crc != crc) {
+			continue;
+		}
+		if (games[i].bank0) {
+			pageSize[0] = games[i].bank0;
+		}
+		pageSize[1] = games[i].bank1;
+		uint16_t f = games[i].flags;
+		l->rotation = f & 2 ? 1 : f & 4 ? 2 : f & 8 ? 3 : f & 1 ? 0 : l->rotation;
+		l->audinBanking = f & 16;
+		l->eepromBits = f & 0x40 ? 8 : f & 0x80 ? 9 : f & 0x100 ? 10 : f & 0x200 ? 11 : 6;
+		if (l->eepromBits > 10) {
+			l->eepromBits = 10;
+		}
 	}
 	blipInit(&l->blip, 16000000.0, ATR_SAMPLE_RATE);
 	makePalette(l);
@@ -1143,28 +1194,40 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 		l->noBoot = true;
 		return l;
 	}
-	// A cartridge's pages are 256 bytes for each 64K it holds, rounded up to a power of two
+	// Without a header a cartridge's pages are 256 bytes for each 64K it holds. One converter
+	// wrote headers claiming twice the page size of whole 256K cartridges: a claim of twice a
+	// whole image's size is halved. (Smaller homebrew images with 2K pages are what they say.)
 	uint32_t rounded = 0x10000;
 	while (rounded < size) {
 		rounded <<= 1;
 	}
-	if (!pageSize) {
-		pageSize = rounded / 256;
+	if (!pageSize[0]) {
+		pageSize[0] = rounded / 256;
+	} else if (!pageSize[1] && pageSize[0] >= 2048 && size == rounded && pageSize[0] * 256 >= rounded * 2) {
+		pageSize[0] /= 2;
 	}
-	l->cart = malloc(rounded);
-	memset(l->cart, 0xFF, rounded);
+	uint32_t start = 0;
+	for (int bank = 0; bank < 4; bank++) {
+		unsigned pages = pageSize[bank & 1];
+		if (bank >= 2 && !l->audinBanking) {
+			pages = 0;
+		}
+		l->bankShift[bank] = pages >= 2048 ? 11 : pages >= 1024 ? 10 : pages >= 512 ? 9 : 8;
+		l->bankStart[bank] = start;
+		l->bankSize[bank] = pages * 256;
+		start += pages * 256;
+	}
+	l->cartSize = start > size ? start : (uint32_t) size;
+	l->cart = malloc(l->cartSize);
+	memset(l->cart, 0xFF, l->cartSize);
 	memcpy(l->cart, data, size);
-	l->cartSize = rounded;
-	l->cartMask = rounded - 1;
-	l->pageShift = pageSize >= 2048 ? 11 : pageSize >= 1024 ? 10 : pageSize >= 512 ? 9 : 8;
-	l->countMask = (1u << l->pageShift) - 1;
 	return l;
 }
 
 static void destroy(void* console) {
 	struct Lynx* l = console;
 	if (getenv("ATR_DEBUG")) {
-		fprintf(stderr, "cart %X page shift %d, frame %llu ticks, pc %04X%s\n", l->cartSize, l->pageShift,
+		fprintf(stderr, "cart %X page shift %d, frame %llu ticks, pc %04X%s\n", l->cartSize, l->bankShift[0],
 			(unsigned long long) l->frameTicks, l->cpu.pc, l->cpu.jammed ? ", CPU jammed" : "");
 	}
 	if (getenv("ATR_DEBUG")) {
@@ -1211,7 +1274,29 @@ static void run(void* console, const struct AtrInput* input) {
 
 static void video(void* console, struct AtrVideo* v) {
 	struct Lynx* l = console;
-	v->pixels = l->pixels;
+	if (l->rotation == 1 || l->rotation == 2) {
+		// A game held sideways: the picture turned a quarter, left or right
+		for (int y = 0; y < HEIGHT; y++) {
+			for (int x = 0; x < WIDTH; x++) {
+				int to = l->rotation == 1 ? (WIDTH - 1 - x) * HEIGHT + y : x * HEIGHT + (HEIGHT - 1 - y);
+				l->rotated[to] = l->pixels[y * WIDTH + x];
+			}
+		}
+		v->pixels = l->rotated;
+		v->width = HEIGHT;
+		v->height = WIDTH;
+		v->pitch = HEIGHT;
+		v->aspect = (double) HEIGHT / WIDTH;
+		return;
+	}
+	if (l->rotation == 3) {
+		for (int i = 0; i < WIDTH * HEIGHT; i++) {
+			l->rotated[i] = l->pixels[WIDTH * HEIGHT - 1 - i];
+		}
+		v->pixels = l->rotated;
+	} else {
+		v->pixels = l->pixels;
+	}
 	v->width = WIDTH;
 	v->height = HEIGHT;
 	v->pitch = WIDTH;
