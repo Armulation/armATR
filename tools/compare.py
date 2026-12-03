@@ -11,7 +11,6 @@ import os, subprocess, sys, tempfile, shutil
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 
-core, frames, games = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
 here = os.path.dirname(os.path.abspath(__file__))
 atrrun = os.environ.get('ATRRUN', os.path.join(here, '..', 'build', 'atrrun'))
 retrorun = os.environ.get('RETRORUN', os.path.join(here, '..', 'build', 'retrorun'))
@@ -38,9 +37,46 @@ def score(ours, theirs):
         elif ours.shape[1] == theirs.shape[1] * 2:
             ours = ours[:, ::2]
         else:
-            return 0.0, 0
+            # A wider or narrower crop: line the two up by their outlines (where a pixel differs
+            # from the one to its left or above, whatever the palettes), then score the best few
+            return cropped(ours, theirs)
+    return shifted(ours, theirs)
+
+def outline(a):
+    e = np.zeros(a.shape, dtype=bool)
+    e[:, 1:] |= a[:, 1:] != a[:, :-1]
+    e[1:, :] |= a[1:, :] != a[:-1, :]
+    return e
+
+def cropped(ours, theirs):
+    eo, et = outline(ours), outline(theirs)
+    h, w = min(ours.shape[0], theirs.shape[0]), min(ours.shape[1], theirs.shape[1])
+    rx = abs(ours.shape[1] - theirs.shape[1]) + 8
+    ry = abs(ours.shape[0] - theirs.shape[0]) + 24
+    tries = []
+    for dx in range(-rx, rx + 1):
+        for dy in range(-ry, ry + 1):
+            ax, bx, ay, by = max(0, dx), max(0, -dx), max(0, dy), max(0, -dy)
+            n = min(ours.shape[1] - ax, theirs.shape[1] - bx)
+            m = min(ours.shape[0] - ay, theirs.shape[0] - by)
+            if n < w * 3 // 4 or m < h * 3 // 4:
+                continue
+            tries.append(((eo[ay:ay + m, ax:ax + n] & et[by:by + m, bx:bx + n]).sum(), dx, dy))
+    tries.sort(reverse=True)
     best = (0.0, 0)
-    reach = min(48, min(ours.shape[0], theirs.shape[0]) // 4)
+    for _, dx, dy in tries[:4]:
+        ax, bx, ay, by = max(0, dx), max(0, -dx), max(0, dy), max(0, -dy)
+        n = min(ours.shape[1] - ax, theirs.shape[1] - bx)
+        m = min(ours.shape[0] - ay, theirs.shape[0] - by)
+        s, _ = shifted(ours[ay:ay + m, ax:ax + n], theirs[by:by + m, bx:bx + n], 0)
+        if s > best[0]:
+            best = (s, dy)
+    return best
+
+def shifted(ours, theirs, reach=None):
+    best = (0.0, 0)
+    if reach is None:
+        reach = min(48, min(ours.shape[0], theirs.shape[0]) // 4)
     for dy in range(-reach, reach + 1):
         a0, b0 = max(0, dy), max(0, -dy)
         n = min(ours.shape[0] - a0, theirs.shape[0] - b0)
@@ -102,6 +138,8 @@ def run(game):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-with ThreadPoolExecutor(int(os.environ.get('JOBS', 8))) as pool:
-    for s, dy, off, game, note in pool.map(run, games):
-        print(f'{s:.4f}\t{dy}\t{off}\t{game}\t{note}', flush=True)
+if __name__ == '__main__':
+    core, frames, games = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+    with ThreadPoolExecutor(int(os.environ.get('JOBS', 8))) as pool:
+        for s, dy, off, game, note in pool.map(run, games):
+            print(f'{s:.4f}\t{dy}\t{off}\t{game}\t{note}', flush=True)

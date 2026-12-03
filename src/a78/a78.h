@@ -29,6 +29,8 @@ struct Maria {
 	// The line being built and the one being shown: 160 cells of palette and colour
 	uint8_t lineRam[2][160];
 	uint8_t active;
+	// How much of the line being shown is drawn: the rest waits for the palette it will have
+	uint8_t shown;
 };
 
 struct A78Cart {

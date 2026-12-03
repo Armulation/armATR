@@ -438,3 +438,20 @@ Open replacement: Holani embeds a 512-byte "Free Lynx Boot Rom", credited to Bj√
 Repositories (metadata and files read through the GitHub API): stella-emu/stella, JetSetIlly/Gopher2600, JetSetIlly/test7800, ares-emulator/ares, mamedev/mame, atari800/atari800, 7800-devtools/a7800, 7800-devtools/7800OpenBIOS, raz0red/js7800, drhelius/Gearlynx, drhelius/lynx-tests, LLeny/holani, laoo/Felix, SourMesen/Mesen2, TheAnsarya/Nexen, 42Bastian/handy-docs, 42Bastian/new_bll, SingleStepTests/65x02, Klaus2m5/6502_65C02_functional_tests.
 
 Pages fetched: https://virtualdub.org/altirra, https://7800.8bitdev.org/index.php/A78_Header_Specification, https://7800.8bitdev.org/index.php/Common_Emulator_Development_Issues, https://7800.8bitdev.org/index.php/7800_Software_Guide, https://7800.8bitdev.org/index.php?title=Emulators_and_Tools, https://docs.libretro.com/library/prosystem/, https://docs.libretro.com/library/a5200/, https://docs.libretro.com/library/atari800/, https://docs.libretro.com/library/gearlynx/.
+
+## Building the reference emulators for the checks
+
+- **Stella and Gearlynx:** their libretro cores, built as they come (Stella with g++-13).
+- **atari800 (5200):** libretro-atari800, `make`. `tools/compare.py` runs it through `retrorun`
+  with the 5200 joystick device (`--device 0 0x201`); its picture is wider and taller than
+  armATR's, which the comparison lines up by the pictures' outlines.
+- **A7800 v5.2 (7800):** MAME-based, headless through a Lua script (`tools/a7800cmp.py`), PAL
+  games on its `a7800p` system. Building it with GCC 12 and Python 3.12 took:
+  - `.tostring()` to `.tobytes()` and file mode `'rU'` to `'r'` in its Python build scripts;
+  - a space in genie's `max_args` (`$1 $(_args)`) for GNU Make 4.3;
+  - sol2's three `stack::push<const charN_t*>` calls in `stack_push.hpp` made `pusher<...>{}.push`;
+  - `<string>`, `<cstdint>`, `<cstring>`, `<limits>`, `<memory>` and `<stdexcept>` force-included
+    in C++ files (with `PRECOMPILE=0`, as a force-included header stops the precompiled one);
+  - without SDL_ttf and fontconfig headers: the SDL font module and `FcInit`/`FcFini` left out;
+  - `NO_USE_MIDI=1`, and SDL, GL and Xinerama found through a private `pkg-config` file and
+    library links where only their runtime libraries were installed.

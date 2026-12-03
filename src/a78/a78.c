@@ -488,10 +488,19 @@ static void loadZone(struct A78* a) {
 	m->nmi = first & 0x80;
 }
 
-// The line built last, shown now: the cells read as the read mode says
-static void showLine(struct A78* a, int line) {
+// MARIA shows a line's 160 cells from 33.5 CPU cycles into it, one every half cycle, each in the
+// colour its palette register has then: a palette changed partway along shows from there on
+enum { SHOW_START = 134 };
+
+// The line built last, shown up to cell end: the cells read as the read mode says
+static void showLine(struct A78* a, int line, int end) {
 	struct Maria* m = &a->maria;
 	int y = line - A78_FIRST_LINE;
+	int from = m->shown;
+	if (end <= from) {
+		return;
+	}
+	m->shown = (uint8_t) end;
 	if (y < 0 || y >= a->height) {
 		return;
 	}
@@ -502,7 +511,7 @@ static void showLine(struct A78* a, int line) {
 		uint8_t c = i & 3 ? m->palette[i] : m->palette[0];
 		colors[i] = a->colors[m->colorKill ? c & 0x0F : c];
 	}
-	for (int x = 0; x < 160; x++) {
+	for (int x = from; x < end; x++) {
 		uint8_t c = in[x];
 		switch (m->readMode) {
 		case 2:
@@ -565,13 +574,13 @@ static void advance(struct A78* a, int clocks) {
 			// DMA begins seven CPU cycles into the line
 			a->dmaDone = true;
 			m->active ^= 1;
+			m->shown = 0;
 			int line = a->line;
 			a->mariaFetch = true;
 			if (line == 16 && m->dmaOn) {
 				m->dll = m->dpp;
 				loadZone(a);
 			}
-			showLine(a, line);
 			int stolen = 0;
 			if (line > 15 && line < a->lines - 5) {
 				stolen = buildLine(a);
@@ -589,7 +598,9 @@ static void advance(struct A78* a, int clocks) {
 				a->cpu.nmi = true;
 				m->nmi = false;
 			}
-			if (stolen >= DMA_LIMIT) {
+			if (a->wsync) {
+				// The CPU is already held to the end of the line: the DMA's time is in that wait
+			} else if (stolen >= DMA_LIMIT) {
 				// Out of time: the CPU gets nothing until the next line
 				clocks += LINE_CLOCKS - a->lineClock;
 			} else {
@@ -597,6 +608,7 @@ static void advance(struct A78* a, int clocks) {
 				clocks += (stolen + 3) / 4 * 4;
 			}
 		} else if (a->lineClock >= LINE_CLOCKS) {
+			showLine(a, a->line, 160);
 			a->lineClock = 0;
 			a->dmaDone = false;
 			a->soundStep = 0;
@@ -666,6 +678,13 @@ static uint8_t mariaRead(struct A78* a, uint16_t address) {
 static void mariaWrite(struct A78* a, uint16_t address, uint8_t value) {
 	struct Maria* m = &a->maria;
 	uint8_t reg = address & 0x1F;
+	if ((reg & 3) || reg == 0x00 || reg == 0x1C) {
+		// What is shown before this write keeps the old colours
+		int cell = (a->lineClock - SHOW_START) / 2;
+		if (a->dmaDone && cell > 0) {
+			showLine(a, a->line, cell > 160 ? 160 : cell);
+		}
+	}
 	if (reg & 3) {
 		m->palette[reg] = value;
 	}
