@@ -61,6 +61,13 @@ static void M6502_NAME(Interrupt)(M6502_BUS* m, struct M6502* c, bool brk) {
 		vector = 0xFFFA;
 	}
 	PUSH((c->p & ~FLAG_B) | FLAG_U | (brk ? FLAG_B : 0));
+#if !M6502_CMOS
+	if (c->nmi && vector == 0xFFFE) {
+		// An NMI that comes on the cycle P is pushed is too late to take the vector over and is
+		// lost (Altirra's "blocked NMI", which Acid800 checks)
+		c->nmi = false;
+	}
+#endif
 	c->p |= FLAG_I;
 #if M6502_CMOS
 	c->p &= ~FLAG_D;

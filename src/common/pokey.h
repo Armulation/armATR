@@ -22,6 +22,11 @@ struct Pokey {
 	// The 64 kHz and 15 kHz dividers, and each channel's counter and output flip-flops
 	uint8_t div64, div15;
 	int32_t counter[4];
+	// Cycles until each counter's borrow (0 none); AUDF as the reload sees it, and the cycles
+	// until a write reaches it; STIMER's progress
+	uint8_t borrow[4], audfNow[4], audfWait[4], resetWait, resetStage;
+	// Cycles until two-tone mode restarts timers 1 and 2 (0 none)
+	uint8_t twoTone;
 	bool output[4], highpass[2];
 	// The pots: the console gives each one's position as the scan line count it stops at (0-228)
 	uint8_t pot[8], potCount[8], allpot;

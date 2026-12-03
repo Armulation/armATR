@@ -60,19 +60,6 @@ static void pulse(struct Pokey* p, int i) {
 	}
 }
 
-static void reload(struct Pokey* p, int i) {
-	// A channel on the base clock counts AUDF+1 of its ticks; on the machine clock AUDF+4 cycles,
-	// or AUDF+7 for a joined pair
-	bool fast = i == 0 ? p->audctl & AUDCTL_CH1_FAST : i == 2 ? p->audctl & AUDCTL_CH3_FAST : false;
-	if (i == 1 && (p->audctl & AUDCTL_JOIN_12)) {
-		p->counter[1] = (p->audf[1] << 8 | p->audf[0]) + (p->audctl & AUDCTL_CH1_FAST ? 7 : 1);
-	} else if (i == 3 && (p->audctl & AUDCTL_JOIN_34)) {
-		p->counter[3] = (p->audf[3] << 8 | p->audf[2]) + (p->audctl & AUDCTL_CH3_FAST ? 7 : 1);
-	} else {
-		p->counter[i] = p->audf[i] + (fast ? 4 : 1);
-	}
-}
-
 // The 9- and 17-bit generators are XNOR shift registers, cleared on leaving init mode; RANDOM reads
 // the 17-bit one's bits 8-15 (or the 9-bit one's 0-7) inverted (after Altirra, which checked it
 // against the console)
@@ -103,30 +90,74 @@ void pokeyClock(struct Pokey* p) {
 	}
 	base = p->audctl & AUDCTL_15KHZ ? !p->div15 : !p->div64;
 	bool changed = false;
-	for (int pair = 0; pair < 4; pair += 2) {
-		bool joined = p->audctl & (pair ? AUDCTL_JOIN_34 : AUDCTL_JOIN_12);
-		bool fast = p->audctl & (pair ? AUDCTL_CH3_FAST : AUDCTL_CH1_FAST);
-		if (joined) {
-			// The pair counts as one 16-bit channel on the first's clock; the first still pulses
-			// each time its low byte runs out
-			if (fast || base) {
-				if (--p->counter[pair + 1] <= 0) {
-					reload(p, pair + 1);
-					pulse(p, pair);
-					pulse(p, pair + 1);
-					changed = true;
-				}
+	// AUDF writes reach the counters' reload two cycles on
+	for (int i = 0; i < 4; i++) {
+		if (p->audfWait[i] && !--p->audfWait[i]) {
+			p->audfNow[i] = p->audf[i];
+		}
+	}
+	// The timers (after Altirra's model): a counter that runs out borrows three cycles later,
+	// which pulses the channel and reloads it with AUDF+1. Joined, the low channel's borrow
+	// clocks the high one and the low one runs on round its 256; the high one's borrow reloads
+	// both.
+	// Two-tone mode: two cycles after timer 1's borrow (while the serial output is a mark) or
+	// timer 2's, both restart, taking over a borrow due then
+	uint8_t reloaded = 0;
+	if (p->twoTone && !--p->twoTone) {
+		for (int i = 0; i < 2; i++) {
+			p->counter[i] = p->audfNow[i] + 1;
+			p->borrow[i] = 0;
+		}
+		reloaded = 3;
+	}
+	// (High channels first, so a borrow a low one starts in the high one waits its three cycles)
+	for (int i = 3; i >= 0; i--) {
+		if (!p->borrow[i] || --p->borrow[i]) {
+			continue;
+		}
+		reloaded |= 1 << i;
+		pulse(p, i);
+		if ((p->skctl & 8) && (i == 1 || (i == 0 && !(p->skctl & 0x80)))) {
+			p->twoTone = 2;
+		}
+		changed = true;
+		bool joined = p->audctl & (i < 2 ? AUDCTL_JOIN_12 : AUDCTL_JOIN_34);
+		if (joined && !(i & 1)) {
+			bool fast = p->audctl & (i ? AUDCTL_CH3_FAST : AUDCTL_CH1_FAST);
+			p->counter[i] = fast ? 253 : 256;
+			if (!p->borrow[i + 1] && --p->counter[i + 1] <= 0) {
+				p->borrow[i + 1] = 3;
 			}
 		} else {
-			if ((fast || base) && --p->counter[pair] <= 0) {
-				reload(p, pair);
-				pulse(p, pair);
-				changed = true;
+			p->counter[i] = p->audfNow[i] + 1;
+			if (joined) {
+				p->counter[i - 1] = p->audfNow[i - 1] + 1;
+				p->borrow[i - 1] = 0;
+				reloaded |= 1 << (i - 1);
 			}
-			if (base && --p->counter[pair + 1] <= 0) {
-				reload(p, pair + 1);
-				pulse(p, pair + 1);
-				changed = true;
+		}
+	}
+	for (int i = 0; i < 4; i++) {
+		bool joinedHigh = (i & 1) && (p->audctl & (i < 2 ? AUDCTL_JOIN_12 : AUDCTL_JOIN_34));
+		bool fast = i == 0 ? p->audctl & AUDCTL_CH1_FAST : i == 2 ? p->audctl & AUDCTL_CH3_FAST : false;
+		if (joinedHigh || p->borrow[i] || !(fast || base) || (reloaded >> i & 1)) {
+			continue;
+		}
+		if (--p->counter[i] <= 0) {
+			p->borrow[i] = 3;
+		}
+	}
+	// STIMER: three cycles on the borrows under way are dropped, and a cycle later every
+	// counter reloads
+	if (p->resetWait && !--p->resetWait) {
+		if (p->resetStage == 0) {
+			memset(p->borrow, 0, sizeof(p->borrow));
+			p->resetStage = 1;
+			p->resetWait = 1;
+		} else {
+			for (int i = 0; i < 4; i++) {
+				p->counter[i] = p->audfNow[i] + 1;
+				p->borrow[i] = 0;
 			}
 		}
 	}
@@ -195,6 +226,7 @@ void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value) {
 	case 4:
 	case 6:
 		p->audf[(address & 15) >> 1] = value;
+		p->audfWait[(address & 15) >> 1] = 2;
 		break;
 	case 1:
 	case 3:
@@ -208,10 +240,9 @@ void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value) {
 		mix(p);
 		break;
 	case 9:
-		// STIMER: every counter restarts
-		for (int i = 0; i < 4; i++) {
-			reload(p, i);
-		}
+		// STIMER: every counter restarts, four cycles on
+		p->resetWait = 3;
+		p->resetStage = 0;
 		break;
 	case 10:
 		p->skctl |= 0;

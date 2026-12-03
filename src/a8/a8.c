@@ -19,53 +19,68 @@ enum { LINE_CYCLES = 114, WIDTH = A8_WIDTH, HEIGHT = A8_HEIGHT, FIRST_LINE = A8_
 
 enum { COLPM0, COLPM1, COLPM2, COLPM3, COLPF0, COLPF1, COLPF2, COLPF3, COLBK };
 
+// The players and missiles: each has a shift register, loaded from its GRAF latch when the beam
+// reaches its HPOS, that puts out its top bit each colour clock and shifts every one, two or four
+// clocks as the size says. A size change takes effect partway through (size 2 sticks halfway, as
+// GTIA does), a GRAF write shows from the next load, and an HPOS reached again reloads it, after
+// Altirra's model. Returns the players' bits, and the missiles' in the top four.
+static uint8_t spriteStep(struct Gtia* g, int x) {
+	static const uint8_t next[4][4] = { { 0, 0, 0, 0 }, { 1, 0, 1, 0 }, { 0, 2, 2, 0 }, { 1, 2, 3, 0 } };
+	uint8_t out = 0;
+	for (int i = 0; i < 8; i++) {
+		int pos = i < 4 ? g->hposp[i] : g->hposm[i - 4];
+		if (!g->shift[i] && x != pos) {
+			continue;
+		}
+		if (x == pos) {
+			if (g->shiftState[i]) {
+				g->shiftState[i] = 0;
+				g->shift[i] <<= 1;
+			}
+			g->shift[i] |= i < 4 ? g->grafp[i] : (uint8_t) ((g->grafm >> ((i - 4) * 2) & 3) << 6);
+		}
+		out |= (g->shift[i] >> 7) << i;
+		int size = i < 4 ? g->sizep[i] & 3 : g->sizem >> ((i - 4) * 2) & 3;
+		g->shiftState[i] = next[size][g->shiftState[i]];
+		if (!g->shiftState[i]) {
+			g->shift[i] <<= 1;
+		}
+	}
+	return out;
+}
+
+// Runs the players' and missiles' shifters on to a colour clock of the line without drawing
+static void spritesTo(struct A8* a, int clock) {
+	for (; a->spriteClock < clock; a->spriteClock++) {
+		spriteStep(&a->gtia, a->spriteClock);
+	}
+}
+
 // Draws colour clocks from to to of the line with GTIA's registers as they are now
 static void drawRange(struct A8* a, const struct Playfield* pf, int from, int to) {
 	struct Gtia* g = &a->gtia;
 	int y = a->antic.line - FIRST_LINE;
-	// Where the players and missiles are, by colour clock
-	uint8_t players[228], missiles[228];
-	memset(players, 0, sizeof(players));
-	memset(missiles, 0, sizeof(missiles));
-	for (int i = 0; i < 4; i++) {
-		static const uint8_t widths[4] = { 1, 2, 1, 4 };
-		int width = widths[g->sizep[i] & 3];
-		for (int bit = 0; bit < 8; bit++) {
-			if (!(g->grafp[i] >> (7 - bit) & 1)) {
-				continue;
-			}
-			for (int w = 0; w < width; w++) {
-				int x = g->hposp[i] + bit * width + w;
-				if (x < 228) {
-					players[x] |= 1 << i;
-				}
-			}
-		}
-		width = widths[g->sizem >> (i * 2) & 3];
-		for (int bit = 0; bit < 2; bit++) {
-			if (!(g->grafm >> (i * 2 + 1 - bit) & 1)) {
-				continue;
-			}
-			for (int w = 0; w < width; w++) {
-				int x = g->hposm[i] + bit * width + w;
-				if (x < 228) {
-					missiles[x] |= 1 << i;
-				}
-			}
-		}
-	}
+	spritesTo(a, from);
 	uint32_t* out = y >= 0 && y < HEIGHT ? a->pixels + (size_t) y * WIDTH : NULL;
 	bool fifth = g->prior & 0x10;
 	int mode = g->prior >> 6;
 	for (int x = from; x < to; x++) {
 		uint8_t reg = pf->reg[x];
-		uint8_t p = players[x], m = missiles[x];
+		uint8_t objects4 = spriteStep(g, x);
+		uint8_t p = objects4 & 15, m = objects4 >> 4;
 		// The playfield as collisions see it: one bit for each of PF0-PF3
 		uint8_t field = reg >= COLPF0 && reg <= COLPF3 ? 1 << (reg - COLPF0) : 0;
 		if (pf->hiresLine) {
 			field = pf->hires[x] ? 4 : 0;
 		}
-		for (int i = 0; i < 4; i++) {
+		if (g->prior & 0xC0) {
+			// The GTIA modes: 9 and 11 collide with nothing, 10 with PF0-PF3 for its values
+			// 4-7 and 12-15
+			uint8_t v = pf->value[x - ((g->prior & 0xC0) == 0x80)];
+			field = (g->prior & 0xC0) == 0x80 && (v & 4) ? 1 << (v & 3) : 0;
+		}
+		// Collisions count only between the horizontal blanks ($22-$DD)
+		for (int i = 0; i < 4 && x >= 0x22 && x < 0xDE; i++) {
 			if (m >> i & 1) {
 				g->mpf[i] |= field;
 				g->mpl[i] |= p;
@@ -131,7 +146,8 @@ static void drawRange(struct A8* a, const struct Playfield* pf, int from, int to
 		if (mode && !object && !five) {
 			// The GTIA modes: sixteen brightnesses of the background's hue, nine registers, or
 			// sixteen hues at the background's brightness
-			uint8_t v = pf->value[x];
+			// (Mode 10's pixels come a colour clock later than 9's and 11's)
+			uint8_t v = pf->value[x - (mode == 2)];
 			if (mode == 1) {
 				color = (g->color[COLBK] & 0xF0) | v;
 			} else if (mode == 3) {
@@ -153,6 +169,7 @@ static void drawRange(struct A8* a, const struct Playfield* pf, int from, int to
 		out[(x - LEFT_CLOCK) * 2] = left;
 		out[(x - LEFT_CLOCK) * 2 + 1] = right;
 	}
+	a->spriteClock = to;
 }
 
 // --- ANTIC
@@ -168,10 +185,14 @@ static int nextRow(struct A8* a) {
 	struct Antic* n = &a->antic;
 	int cost = 0;
 	if (n->waitVblank || !(n->dmactl & 0x20)) {
-		n->instruction = 0;
-		n->rowLine = n->rowLast = 0;
-		n->rowDli = false;
+		// No fetch: the last instruction goes on, its rows and DLI and all (a JVB's as single
+		// blank lines), with nothing fetched for its playfield
+		uint8_t ir = n->instruction, mode = ir & 15;
+		n->rowLine = 0;
+		n->rowLast = mode == 0 ? ir >> 4 & 7 : mode == 1 ? 0 : modeHeight[mode] - 1;
+		n->rowDli = ir & 0x80;
 		n->rowBytes = 0;
+		n->rowStopVscroll = false;
 		return 0;
 	}
 	uint8_t ir = anticRead(a, n->dlist);
@@ -194,8 +215,10 @@ static int nextRow(struct A8* a) {
 		a->dma[6] = a->dma[7] = 1;
 		n->rowLast = 0;
 		if (ir & 0x40) {
-			// Jump and wait for the vertical blank: blank lines until then
+			// Jump and wait for the vertical blank: blank lines until then, each with a DLI if
+			// the JVB has one
 			n->waitVblank = true;
+			n->instruction = ir & ~0x4F;
 		}
 	} else {
 		if (ir & 0x40) {
@@ -209,16 +232,13 @@ static int nextRow(struct A8* a) {
 		scrolls = ir & 0x20;
 	}
 	// Vertical scrolling: the first scrolled row starts VSCROL lines in, and the row after the
-	// last one ends there
+	// last one ends there (VSCROL as it is at cycle 6 of each of its lines)
+	n->rowStopVscroll = false;
 	if (scrolls && !n->vscrolling) {
 		n->rowLine = n->vscrol & 15;
-		if (n->rowLine > n->rowLast) {
-			n->rowLine = n->rowLast;
-		}
-	} else if (!scrolls && n->vscrolling && mode >= 2) {
+	} else if (!scrolls && n->vscrolling && mode != 1) {
 		n->rowLast = n->vscrol & 15;
-	} else if (!scrolls && n->vscrolling && mode == 0) {
-		n->rowLast = n->vscrol & 15;
+		n->rowStopVscroll = true;
 	}
 	n->vscrolling = scrolls;
 	if (mode >= 2) {
@@ -230,6 +250,7 @@ static int nextRow(struct A8* a) {
 		}
 		static const uint8_t scale[4] = { 0, 4, 5, 6 };
 		n->rowBytes = modeBytes[mode] * scale[width] / 5;
+		a->pfRowAddr = n->scan;
 		for (int i = 0; i < n->rowBytes; i++) {
 			n->row[i] = anticRead(a, (n->scan & 0xF000) | ((n->scan + i) & 0xFFF));
 		}
@@ -386,16 +407,22 @@ static int spriteDma(struct A8* a) {
 	bool single = n->dmactl & 0x10;
 	int line = n->line;
 	uint16_t base = (n->pmbase & (single ? 0xF8 : 0xFC)) << 8;
+	// VDELAY keeps an object's byte from loading on even lines (for half-line positioning at
+	// double height; it holds at single height too)
 	if ((n->dmactl & 0x0C) && (g->gractl & 1)) {
-		bool hold = !single && (g->vdelay & 0x0F) && (line & 1);
-		(void) hold;
-		g->grafm = anticRead(a, single ? base + 0x300 + line : base + 0x180 + (line >> 1));
+		uint8_t v = anticRead(a, single ? base + 0x300 + line : base + 0x180 + (line >> 1));
+		uint8_t keep = 0;
+		for (int i = 0; i < 4; i++) {
+			if (!(line & 1) && (g->vdelay >> i & 1)) {
+				keep |= 3 << (i * 2);
+			}
+		}
+		g->grafm = (g->grafm & keep) | (v & ~keep);
 		cost++;
 	}
 	if ((n->dmactl & 0x08) && (g->gractl & 2)) {
 		for (int i = 0; i < 4; i++) {
-			// VDELAY holds a player's byte a line, for half-line positioning at double height
-			if (!single && (g->vdelay >> (4 + i) & 1) && !(line & 1)) {
+			if ((g->vdelay >> (4 + i) & 1) && !(line & 1)) {
 				continue;
 			}
 			g->grafp[i] = anticRead(a, single ? base + 0x400 + i * 0x100 + line : base + 0x200 + i * 0x80 + (line >> 1));
@@ -416,40 +443,58 @@ static void sound(struct A8* a) {
 	}
 }
 
-// The cycles ANTIC takes on this line, after Altirra's map: the missiles at 0, the display list at
-// 1 (and its address at 6 and 7), the players at 2-5; the playfield's names or bitmap on a row's
-// first line every 2, 4 or 8 cycles from where the width and HSCROL start them, a text mode's
-// character data three cycles after each name on every line; none after 105; and nine refresh
-// cycles every 4 from 25, each on the next free cycle
-static void dmaMap(struct A8* a, bool firstLine) {
-	struct Antic* n = &a->antic;
-	uint8_t* map = a->dma;
+// Where the playfield's fetches start and stop on the line for a DMACTL (114 for none): text modes
+// from 18 at normal width (26 narrow, 10 wide), the bitmap modes two cycles later, HSCROL moving
+// them on; a row that scrolls sideways fetches at the next width up. Those at or past cycle 106
+// take no cycle from the CPU, but still move ANTIC along the row ("virtual DMA")
+static void pfEdges(const struct A8* a, uint8_t dmactl, int* start, int* end) {
+	const struct Antic* n = &a->antic;
 	uint8_t mode = n->instruction & 15;
-	if ((n->dmactl & 0x0C) && n->line >= FIRST_LINE && n->line < 248) {
-		map[0] = 1;
+	int width = dmactl & 3;
+	*start = *end = 114;
+	if (mode < 2 || !width) {
+		return;
 	}
-	if ((n->dmactl & 0x08) && n->line >= FIRST_LINE && n->line < 248) {
-		map[2] = map[3] = map[4] = map[5] = 1;
+	bool scrolls = n->instruction & 0x10;
+	if (scrolls && width < 3) {
+		width++;
 	}
-	int width = n->dmactl & 3;
-	if (mode >= 2 && width && n->rowBytes) {
-		bool scrolls = n->instruction & 0x10;
-		if (scrolls && width < 3) {
-			width++;
+	static const int offsets[4] = { 0, 8, 0, -8 }, lengths[4] = { 0, 64, 80, 96 };
+	*start = (mode < 8 ? 18 : 20) + offsets[width] + (scrolls ? (n->hscrol & 15) >> 1 : 0);
+	*end = *start + lengths[width];
+}
+
+// Lays the playfield's fetches from a cycle of the line on: its names or bitmap (on a row's first
+// line) every 2, 4 or 8 cycles from the start to the end, and a text mode's character data three
+// cycles after each name, on every line
+static void pfFill(struct A8* a, int from) {
+	uint8_t mode = a->antic.instruction & 15;
+	for (int c = from; c < 116; c++) {
+		a->pfName[c] = a->pfChar[c] = 0;
+	}
+	if (mode < 2 || !a->pfActive) {
+		return;
+	}
+	int step = mode == 8 || mode == 9 ? 8 : mode == 6 || mode == 7 || (mode >= 10 && mode <= 12) ? 4 : 2;
+	for (int c = a->pfStart; c < a->pfEnd; c += step) {
+		if (c >= from && a->pfFirst) {
+			a->pfName[c] = 1;
 		}
-		static const int offsets[4] = { 0, 8, 0, -8 }, lengths[4] = { 0, 64, 80, 96 };
-		int start = (mode < 8 ? 18 : 20) + offsets[width] + (scrolls ? (n->hscrol & 15) >> 1 : 0);
-		int end = start + lengths[width];
-		int step = mode == 8 || mode == 9 ? 8 : mode == 6 || mode == 7 || (mode >= 10 && mode <= 12) ? 4 : 2;
-		if (firstLine) {
-			for (int c = start; c < end && c < 106; c += step) {
-				map[c] = 1;
-			}
+		if (mode <= 7 && c + 3 >= from && c + 3 < 116) {
+			a->pfChar[c + 3] = 1;
 		}
-		if (mode <= 7) {
-			for (int c = start + 3; c < end + 3 && c < 106; c += step) {
-				map[c] = 1;
-			}
+	}
+}
+
+// The cycles ANTIC takes on this line, after Altirra's map: the missiles at 0, the display list at
+// 1 (and its address at 6 and 7), the players at 2-5, the playfield's fetches, and nine refresh
+// cycles every 4 from 25, each on the next free cycle
+static void dmaCompose(struct A8* a) {
+	uint8_t* map = a->dma;
+	for (int c = 0; c < 116; c++) {
+		map[c] = c < 8 ? a->dmaFixed[c] : 0;
+		if (c < 106) {
+			map[c] |= a->pfName[c] | a->pfChar[c];
 		}
 	}
 	int r = 24;
@@ -466,38 +511,121 @@ static void dmaMap(struct A8* a, bool firstLine) {
 	}
 }
 
+// The row's bytes are those its fetches took: recounted, and fetched again from the row's
+// address, when the fetches change
+static void pfRefetch(struct A8* a) {
+	struct Antic* n = &a->antic;
+	if (!a->pfFirst || (n->instruction & 15) < 2) {
+		return;
+	}
+	int count = 0;
+	for (int c = 0; c < 116; c++) {
+		count += a->pfName[c];
+	}
+	if (count == n->rowBytes) {
+		return;
+	}
+	uint16_t at = a->pfRowAddr;
+	for (int i = n->rowBytes; i < count; i++) {
+		n->row[i] = anticRead(a, (at & 0xF000) | ((at + i) & 0xFFF));
+	}
+	n->rowBytes = count;
+	n->scan = (at & 0xF000) | ((at + count) & 0xFFF);
+}
+
+static void dmaMap(struct A8* a, bool firstLine) {
+	struct Antic* n = &a->antic;
+	uint8_t* map = a->dma;
+	if ((n->dmactl & 0x0C) && n->line >= FIRST_LINE && n->line < 248) {
+		map[0] = 1;
+	}
+	if ((n->dmactl & 0x08) && n->line >= FIRST_LINE && n->line < 248) {
+		map[2] = map[3] = map[4] = map[5] = 1;
+	}
+	memcpy(a->dmaFixed, map, sizeof(a->dmaFixed));
+	a->pfFirst = firstLine;
+	a->pfLatchStart = a->pfLatchEnd = false;
+	a->pfActive = true;
+	pfEdges(a, n->dmactl, &a->pfStart, &a->pfEnd);
+	pfFill(a, 0);
+	dmaCompose(a);
+	pfRefetch(a);
+}
+
+// DMACTL written partway along the line: the playfield's fetches start and stop where the new
+// width says, unless the beam has passed the point where ANTIC takes each (a cycle before it in
+// the text modes, three in the bitmap ones); the start is missed altogether once two (or four)
+// cycles before it have gone
+static void pfDmactl(struct A8* a) {
+	struct Antic* n = &a->antic;
+	uint8_t mode = n->instruction & 15;
+	int w = a->cycle;
+	if (n->line < FIRST_LINE || n->line >= 248 || mode < 2 || w >= 106) {
+		return;
+	}
+	int off = mode < 8 ? 1 : 3;
+	if (a->pfStart - off <= w) {
+		a->pfLatchStart = true;
+	}
+	if (a->pfEnd - off <= w) {
+		a->pfLatchEnd = true;
+	}
+	int start, end;
+	pfEdges(a, n->dmactl, &start, &end);
+	if (!a->pfLatchStart) {
+		a->pfStart = start;
+	}
+	if (!a->pfLatchEnd) {
+		a->pfEnd = end;
+	}
+	int late = a->pfStart - (mode < 8 ? 2 : 4);
+	a->pfActive = a->pfLatchStart || w <= (late > 10 ? late : 10);
+	pfFill(a, w + 1);
+	dmaCompose(a);
+	pfRefetch(a);
+}
+
 static void lineStart(struct A8* a) {
 	struct Antic* n = &a->antic;
 	memset(a->dma, 0, sizeof(a->dma));
 	a->pfReady = false;
 	a->drawnClock = LEFT_CLOCK;
+	a->spriteClock = 0;
+	if (n->line == FIRST_LINE) {
+		memset(a->gtia.shift, 0, sizeof(a->gtia.shift));
+		memset(a->gtia.shiftState, 0, sizeof(a->gtia.shiftState));
+	}
 	if (n->line == 248) {
-		// The vertical blank: the display list waits for the next frame
+		// The vertical blank: the display list waits for the next frame, where the instruction
+		// under way now takes up again
 		a->nmiLine = 0x40;
+		n->prevInstruction = n->instruction;
 	}
 	if (n->line < FIRST_LINE || n->line >= 248) {
 		n->instruction = 0;
 		n->rowBytes = 0;
 		if (n->line == FIRST_LINE - 1) {
+			// (Whether the last row scrolled is kept: a display list running into the vertical
+			// blank takes up again in the same scrolling region)
 			n->waitVblank = false;
-			n->vscrolling = false;
 			n->rowLine = n->rowLast = 0;
 		}
 		dmaMap(a, false);
 		return;
 	}
 	bool firstLine = false;
-	if (n->line == FIRST_LINE || n->rowLine >= n->rowLast) {
+	// The row counter is four bits: a row started past its last line (VSCROL beyond the mode's
+	// height) counts on round to it
+	if (n->line == FIRST_LINE || n->rowLine == n->rowLast) {
+		if (n->line == FIRST_LINE) {
+			n->instruction = n->prevInstruction;
+		}
 		firstLine = nextRow(a) > 0;
 	} else {
-		n->rowLine++;
+		n->rowLine = (n->rowLine + 1) & 15;
 	}
 	spriteDma(a);
 	dmaMap(a, firstLine);
-	// A display list interrupt comes on the last line of its row
-	if (n->rowDli && n->rowLine == n->rowLast && !n->waitVblank) {
-		a->nmiLine = 0x80;
-	}
 }
 
 enum { LINE_END_CLOCK = LEFT_CLOCK + WIDTH / 2 };
@@ -529,6 +657,9 @@ static void catchUp(struct A8* a, int clock) {
 
 static void lineDraw(struct A8* a) {
 	catchUp(a, LINE_END_CLOCK);
+	if (a->antic.line >= FIRST_LINE && a->antic.line < 248) {
+		spritesTo(a, 228);
+	}
 }
 
 // One machine cycle passes
@@ -537,6 +668,17 @@ static inline void tick(struct A8* a) {
 		lineDraw(a);
 	}
 	a->cycle++;
+	if (a->cycle >= 6 && a->cycle <= 7) {
+		struct Antic* n = &a->antic;
+		if (a->cycle == 6 && n->rowStopVscroll) {
+			n->rowLast = n->vscrol & 15;
+		}
+		// A display list interrupt comes on the last line of its row
+		if (a->cycle == 7 && !a->nmiLine && n->line >= FIRST_LINE && n->line < 248 && n->rowDli
+			&& n->rowLine == n->rowLast) {
+			a->nmiLine = 0x80;
+		}
+	}
 	if (a->nmiLine && a->cycle >= 7 && a->cycle <= 9) {
 		// The vertical blank and display list interrupts: NMIST shows them at cycle 7, and the
 		// NMI comes at cycle 8 if NMIEN allowed it at 7, or at 9 if it was written on 7
@@ -562,7 +704,7 @@ static inline void tick(struct A8* a) {
 	if (a->pokey.level != before) {
 		sound(a);
 	}
-	a->cpu.irq = pokeyIrq(&a->pokey);
+	a->cpu.irq = pokeyIrq(&a->pokey) || (a->computer && a8PiaIrq(a));
 	if (a->cycle >= LINE_CYCLES) {
 		lineDraw(a);
 		a->cycle = 0;
@@ -623,6 +765,10 @@ static uint8_t keyCode(const struct A8* a, bool* down) {
 static uint8_t gtiaRead(struct A8* a, uint16_t address) {
 	struct Gtia* g = &a->gtia;
 	uint8_t reg = address & 0x1F;
+	if (reg < 16 && MIDLINE) {
+		// The collisions so far along this line count
+		catchUp(a, 2 * a->cycle);
+	}
 	if (reg < 4) {
 		return g->mpf[reg] & 15;
 	}
@@ -670,8 +816,12 @@ static void gtiaWrite(struct A8* a, uint16_t address, uint8_t value) {
 	struct Gtia* g = &a->gtia;
 	uint8_t reg = address & 0x1F;
 	if (reg != 0x1F && MIDLINE) {
-		// The beam has drawn two colour clocks for each cycle of the line so far
-		catchUp(a, 2 * a->cycle);
+		// The beam is two colour clocks along for each cycle of the line; a write takes effect a
+		// few clocks on, as far as its register's place in GTIA's pipeline (after Altirra): HPOS
+		// 5, the sizes, graphics and HITCLR 3, PRIOR 2, the colours 1
+		static const uint8_t delays[32] = { 5, 5, 5, 5, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 1,
+			1, 1, 1, 2, 0, 0, 3, 0 };
+		catchUp(a, 2 * a->cycle + delays[reg]);
 	}
 	if (reg < 4) {
 		g->hposp[reg] = value;
@@ -778,6 +928,8 @@ static uint8_t piaRead(struct A8* a, uint16_t address) {
 		if (!(p->pactl & 4)) {
 			return p->ddrA;
 		}
+		// Reading the port clears its interrupt flags
+		p->pactl &= 0x3F;
 		// Port A: joysticks 1 and 2, a line low for each direction pushed
 		uint8_t in = 0xFF;
 		for (int i = 0; i < 2; i++) {
@@ -791,6 +943,7 @@ static uint8_t piaRead(struct A8* a, uint16_t address) {
 		if (!(p->pbctl & 4)) {
 			return p->ddrB;
 		}
+		p->pbctl &= 0x3F;
 		if (a->xl) {
 			return portB(a);
 		}
@@ -805,10 +958,72 @@ static uint8_t piaRead(struct A8* a, uint16_t address) {
 			return (in & ~p->ddrB) | (p->outB & p->ddrB);
 		}
 	case 2:
-		return p->pactl & 0x3F;
+		return p->pactl;
 	default:
-		return p->pbctl & 0x3F;
+		return p->pbctl;
 	}
+}
+
+// The PIA's IRQ line: CA2's or CB2's flag with its interrupt enabled, as an input
+bool a8PiaIrq(const struct A8* a) {
+	return (a->pia.pactl & 0x68) == 0x48 || (a->pia.pbctl & 0x68) == 0x48;
+}
+
+// A control register write: bits 0-5 are written, bits 6-7 are the flags. CA2's flag is set by a
+// rise after it was driven low (110) once an input mode watching for a rise (x1x) comes; CB2's by
+// its going high (111) after low, once any input mode comes. An output mode clears the flag.
+static uint8_t piaControl(uint8_t old, uint8_t value, bool* edge, uint8_t* line, bool portB) {
+	uint8_t flags = old & 0xC0;
+	if (!portB) {
+		switch (value & 0x38) {
+		case 0x00:
+		case 0x08:
+		case 0x28:
+			*edge = false;
+			break;
+		case 0x10:
+		case 0x18:
+			if (*edge) {
+				*edge = false;
+				flags |= 0x40;
+			}
+			break;
+		case 0x30:
+			*edge = true;
+			break;
+		}
+	} else {
+		switch (value & 0x38) {
+		case 0x20:
+			*edge = false;
+			break;
+		case 0x28:
+			*edge = false;
+			*line = 1;
+			break;
+		case 0x30:
+			*edge = false;
+			*line = 2;
+			break;
+		case 0x38:
+			if (*line == 2) {
+				*edge = true;
+			}
+			*line = 1;
+			break;
+		default:
+			if (*edge) {
+				*edge = false;
+				flags |= 0x40;
+			}
+			*line = 0;
+			break;
+		}
+	}
+	if (value & 0x20) {
+		flags &= ~0x40;
+	}
+	return flags | (value & 0x3F);
 }
 
 static void piaWrite(struct A8* a, uint16_t address, uint8_t value) {
@@ -829,14 +1044,14 @@ static void piaWrite(struct A8* a, uint16_t address, uint8_t value) {
 		}
 		break;
 	case 2:
-		p->pactl = value;
+		p->pactl = piaControl(p->pactl, value, &p->edgeA, &(uint8_t) { 0 }, false);
 		// CA2 as an output held low runs the program recorder's motor
 		a8TapeMotor(a, (value & 0x38) == 0x30);
 		break;
 	default: {
 		// CB2 as an output (bits 5 and 4 set) is the serial bus's command line, asserted low
 		bool before = (p->pbctl & 0x38) == 0x30;
-		p->pbctl = value;
+		p->pbctl = piaControl(p->pbctl, value, &p->edgeB, &p->cb2, true);
 		bool after = (p->pbctl & 0x38) == 0x30;
 		if (before != after) {
 			a8SioCommandLine(a, after);
@@ -1023,6 +1238,7 @@ static void anticWrite(struct A8* a, uint16_t address, uint8_t value) {
 		switch (address & 15) {
 		case 0:
 			n->dmactl = value;
+			pfDmactl(a);
 			break;
 		case 1:
 			n->chactl = value;
@@ -1034,6 +1250,11 @@ static void anticWrite(struct A8* a, uint16_t address, uint8_t value) {
 			n->dlist = (n->dlist & 0x00FF) | value << 8;
 			break;
 		case 4:
+			if ((n->hscrol ^ value) & 14 && (n->instruction & 0x10)) {
+				// The playfield's fetches move with HSCROL's upper bits, partway along a line too
+				n->hscrol = value;
+				pfDmactl(a);
+			}
 			n->hscrol = value;
 			break;
 		case 5:

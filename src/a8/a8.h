@@ -45,15 +45,21 @@ struct Antic {
 	// The row being shown: its instruction, the scan line within it and its last, and its bytes
 	uint8_t instruction, rowLine, rowLast;
 	bool rowDli, vscrolling, waitVblank;
+	// The row ends where VSCROL says (the one after a scrolling region)
+	bool rowStopVscroll;
 	uint8_t row[48];
 	uint8_t rowBytes;
 	int line;
+	// The instruction when the vertical blank began: it is taken up again at the frame's first line
+	uint8_t prevInstruction;
 };
 
 struct Gtia {
 	uint8_t hposp[4], hposm[4], sizep[4], sizem, grafp[4], grafm, color[9], prior, vdelay, gractl, consol;
 	// Collisions: missiles and players against the playfields and against players
 	uint8_t mpf[4], ppf[4], mpl[4], ppl[4];
+	// Players 0-3 and missiles 0-3: their shift registers and where each is in its size's count
+	uint8_t shift[8], shiftState[8];
 };
 
 // The computers' PIA: port A the joysticks' directions, port B the XL/XE's memory banks, and their
@@ -61,6 +67,10 @@ struct Gtia {
 // command line)
 struct Pia {
 	uint8_t outA, ddrA, outB, ddrB, pactl, pbctl;
+	// A CA2/CB2 transition waiting for an input mode to turn it into the IRQ flag (bit 6); CB2's
+	// last level driven (0 floating, 1 high, 2 low)
+	bool edgeA, edgeB;
+	uint8_t cb2;
 };
 
 enum A8Cart { A8_CART_NONE, A8_CART_8K, A8_CART_16K, A8_CART_XEGS, A8_CART_XEGS_SWITCH, A8_CART_SIC };
@@ -145,7 +155,16 @@ struct A8 {
 	uint8_t bus;
 	// The line: its cycle, and which of its cycles ANTIC takes for its fetches (the CPU waits)
 	int cycle;
+	// The next colour clock of the line the players' and missiles' shifters have to run
+	int spriteClock;
 	uint8_t dma[116];
+	// The map's parts: the fixed cycles 0-7, and the playfield's name and character fetches;
+	// where its fetches start and stop, whether each is settled (the beam is past it), whether
+	// they happen at all, whether this is the row's first line, and the row's address
+	uint8_t dmaFixed[8], pfName[116], pfChar[116];
+	int pfStart, pfEnd;
+	bool pfLatchStart, pfLatchEnd, pfActive, pfFirst;
+	uint16_t pfRowAddr;
 	// Machine cycles from power on to the start of this frame (a8Now gives the cycle now)
 	uint64_t frameStart;
 	// The computers hold Option through start-up so the XL's BASIC stays off
@@ -226,6 +245,7 @@ bool a8CartRead(struct A8* a, uint16_t address, uint8_t* value);
 // An access to $D500-$D5FF
 void a8CartControl(struct A8* a, uint16_t address, uint8_t value);
 // A read of $D500-$D5FF: the board's register, or 0xFF where it has none
+bool a8PiaIrq(const struct A8* a);
 uint8_t a8CartControlRead(struct A8* a, uint16_t address);
 
 #endif
