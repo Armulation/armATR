@@ -13,7 +13,8 @@ src/cpu/           the 6502 (m6502.inc), included by each console with its own b
 src/common/        what consoles share: the sound resampler (blip), and chips more than one console
                    has (TIA sound, RIOT, POKEY) once a second console needs them
 src/a26/           Atari 2600: 6507, TIA, RIOT, cartridge boards
-src/a52/           Atari 5200: Sally, ANTIC, GTIA, POKEY
+src/a8/            Atari 5200 and 400/800/XL/XE: Sally, ANTIC, GTIA, POKEY; the computers' PIA,
+                   cartridges (cart.c) and an 810 disk drive on the serial bus (sio.c)
 src/a78/           Atari 7800: Sally, MARIA, TIA sound, RIOT, cartridge boards and their sound chips
 src/lynx/          Atari Lynx: 65SC02, Mikey, Suzy, cartridge, EEPROM
 tools/atrrun.c     the headless runner: frame and sound hashes, pictures, scripted input
@@ -46,7 +47,7 @@ being stopped.
 | Console | Behaves as | Second opinion | Documents |
 |---|---|---|---|
 | 2600 | Stella | Gopher2600 | TIA_HW_Notes (Towers), the TIA schematics, Stella Programmer's Guide |
-| 5200 | Altirra | atari800 | Altirra Hardware Reference Manual |
+| 5200, 400/800/XL/XE | Altirra | atari800 | Altirra Hardware Reference Manual |
 | 7800 | A7800 | JS7800, Test7800 | 7800.8bitdev.org: Software Guide, A78 header, Common Emulator Development Issues |
 | Lynx | Gearlynx | Felix, Holani | the Epyx hardware documents (handy-docs), lynx-tests' measured-timing guides |
 

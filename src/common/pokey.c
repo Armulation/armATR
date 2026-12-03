@@ -205,7 +205,21 @@ void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value) {
 		break;
 	case 13:
 		// A byte to send: games use the interrupts it brings as timers
-		p->serial = 10 * 28 * (p->audf[3] + 1);
+		if (p->serialBaud) {
+			// Ten bits, each two of channel 4's periods (channels 3 and 4 joined for the bus's
+			// 19200 baud)
+			uint32_t base = p->audctl & AUDCTL_15KHZ ? 114 : 28, period;
+			if (p->audctl & AUDCTL_JOIN_34) {
+				uint32_t n = p->audf[2] | p->audf[3] << 8;
+				period = p->audctl & AUDCTL_CH3_FAST ? n + 7 : (n + 1) * base;
+			} else {
+				period = (p->audf[3] + 1u) * base;
+			}
+			uint32_t cycles = 20 * period;
+			p->serial = (uint16_t) (cycles > 65535 ? 65535 : cycles);
+		} else {
+			p->serial = 10 * 28 * (p->audf[3] + 1);
+		}
 		p->irqst |= 0x18;
 		break;
 	case 14:
@@ -232,5 +246,12 @@ void pokeyKey(struct Pokey* p, bool down, uint8_t code) {
 void pokeyBreak(struct Pokey* p) {
 	if (p->irqen & 0x80) {
 		p->irqst &= ~0x80;
+	}
+}
+
+void pokeySerialIn(struct Pokey* p, uint8_t byte) {
+	p->serin = byte;
+	if (p->irqen & 0x20) {
+		p->irqst &= ~0x20;
 	}
 }

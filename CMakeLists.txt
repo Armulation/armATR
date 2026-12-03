@@ -12,11 +12,11 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 # The emulator: what the consoles share, then each console from its own folder. A console's
 # sources are every .c file in its folder, so adding a file there needs no change here.
 file(GLOB A26_SOURCES CONFIGURE_DEPENDS src/a26/*.c)
-file(GLOB A52_SOURCES CONFIGURE_DEPENDS src/a52/*.c)
+file(GLOB A8_SOURCES CONFIGURE_DEPENDS src/a8/*.c)
 file(GLOB A78_SOURCES CONFIGURE_DEPENDS src/a78/*.c)
 file(GLOB LYNX_SOURCES CONFIGURE_DEPENDS src/lynx/*.c)
 file(GLOB COMMON_SOURCES CONFIGURE_DEPENDS src/common/*.c)
-add_library(armatr STATIC src/atr.c ${COMMON_SOURCES} ${A26_SOURCES} ${A52_SOURCES} ${A78_SOURCES} ${LYNX_SOURCES})
+add_library(armatr STATIC src/atr.c ${COMMON_SOURCES} ${A26_SOURCES} ${A8_SOURCES} ${A78_SOURCES} ${LYNX_SOURCES})
 target_include_directories(armatr PUBLIC src)
 target_link_libraries(armatr PUBLIC m)
 target_compile_options(armatr PRIVATE -O3)

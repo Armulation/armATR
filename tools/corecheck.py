@@ -23,13 +23,16 @@ TABLES = {
     '5200': ({**PAD, 0x10: 1, 0x20: 1 << 8, 1 << 20: 1 << 3, 1 << 21: 1 << 2}, {}),
     '7800': ({**PAD, 0x10: 1, 0x20: 1 << 8}, {1: 1 << 3, 2: 1 << 2, 4: 1 << 9}),
     'lynx': ({**PAD, 0x10: 1 << 8, 0x20: 1, 0x100: 1 << 3}, {}),
+    '800': ({**PAD, 0x10: 1}, {1: 1 << 3, 2: 1 << 2, 4: 1 << 9}),
 }
-BIOS = {'5200': '5200.rom', '7800': '7800 BIOS (U).rom', 'lynx': 'lynxboot.img'}
+BIOS = {'5200': '5200.rom', '7800': '7800 BIOS (U).rom', 'lynx': 'lynxboot.img', '800': 'ATARIXL.ROM'}
 
 def consoleOf(game):
     if os.environ.get('CONSOLE'):
         return os.environ['CONSOLE']
     folder = os.path.dirname(game).lower()
+    if 'atari800' in folder or 'atarixe' in folder:
+        return '800'
     return next((c for c in ('5200', '7800', 'lynx') if c in folder), '2600')
 
 def convert(console, path):
@@ -60,10 +63,12 @@ def run(job):
     retro = convert(console, script)
     a = os.path.join(tmp, f'{i}a.ppm')
     bios = ['--bios', os.path.join(system, BIOS[console])] if console in BIOS else []
-    subprocess.run([os.path.join(build, 'atrrun'), '--system', console, *bios, '--input', script, '--ppm', a, game,
+    if console == '800':
+        bios += ['--bios2', os.path.join(system, 'ATARIBAS.ROM')]
+    subprocess.run([os.environ.get('ATRRUN', os.path.join(build, 'atrrun')), '--system', console, *bios, '--input', script, '--ppm', a, game,
         frames], capture_output=True, timeout=600)
     prefix = os.path.join(tmp, f'{i}b')
-    r = subprocess.run([os.path.join(build, 'retrorun'), os.path.join(build, 'armatr_libretro.so'), game, frames,
+    r = subprocess.run([os.path.join(build, 'retrorun'), os.environ.get('CORE', os.path.join(build, 'armatr_libretro.so')), game, frames,
         '--system', system, '--input', retro, '--ppm-range', frames, frames, prefix], capture_output=True,
         text=True, timeout=600)
     mine, theirs = body(a), body(f'{prefix}{int(frames):05d}.ppm')

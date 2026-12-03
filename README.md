@@ -1,7 +1,7 @@
 # armATR
 
-An emulator for Atari's 6502 consoles, built for ARM and x86 handhelds: Atari 2600, Atari 5200,
-Atari 7800 and Atari Lynx. It is written from the ground up, with the most accurate emulator of
+An emulator for Atari's 6502 machines, built for ARM and x86 handhelds: the Atari 2600, 5200,
+7800 and Lynx, and the 400/800/XL/XE computers. It is written from the ground up, with the most accurate emulator of
 each console as the reference its behaviour is checked against (`docs/DESIGN.md`,
 `docs/REFERENCES.md`).
 
@@ -16,6 +16,7 @@ was checked and how.
 | Atari 2600 | All 942 files run (two are sound demos with a black screen, as in Stella). Against Stella at frame 400: 486 identical, 791 within 1%; the rest mostly differ in game state. Controllers are told from the game's code and Stella's per-game facts. DPC+ boards run their ARM code on a Thumb interpreter (Punch Out demake: identical to Stella). |
 | Atari 7800 | All games run, including SOUPER (Rikki & Vikki) and the XM homebrew. Against A7800 at frame 1200 of 126 games: 75 identical, 107 within 1%; the rest mostly differ in game state. Rampart (proto) waits on its attract screen until the stick moves. Not working: Pole Position II (beta), whose own copy of the BIOS's cartridge check rejects its `$FFF8` byte, so it restarts forever (real hardware would too); the two diagnostic carts and the development card. The BIOS itself is not run (games start as it leaves them); no High Score Cart or YM2151 yet. |
 | Atari 5200 | All 181 games run with the BIOS, Bounty Bob Strikes Back included. Against atari800 (libretro) at frame 900 of 182 files: 77 identical, 117 within 1%; the rest are mostly prototypes and betas where one of the two is still on the BIOS logo, or game state. A scan line is drawn whole, so mid-line register changes are not shown. |
+| Atari 400/800/XL/XE | Every file in the library runs (25 cartridges, 3 ATR and 3 ATX disks, and an 8K cartridge saved as .atx): 8K and 16K cartridges and the XEGS boards; disks through an 810 drive on the serial bus, ATX copy protection included (duplicate sectors by the disk's rotation, controller errors, weak bytes). Against atari800 at frame 900 of 26 cartridges: 4 identical, 17 within 1%. 800XL by default, 130XE and 800 (OS-B) by option; BASIC on for DOS disks. Not yet: XEX programs, cassettes, the .scp flux format, mid-line register changes. |
 | Atari Lynx | Against Gearlynx at frame 1500 of 737 cartridges: 382 identical, 468 within 1%; the rest mostly differ in game state. Sideways games are turned; the UART loops back as on a lone Lynx (no link to a second one). BLL programs start with the hardware as the boot ROM leaves it. Not working: the cut-short .lnx of Rapid Racer, which Gearlynx can't start either (its .lyx works). |
 
 ## The libretro core
@@ -25,7 +26,8 @@ was checked and how.
 the game's folder (a name with `2600`, `5200`, `7800` or `lynx` in it), then by the file: its
 header, its extension, and for a bare `.bin` the 7800 cartridge signature (anything else is a 2600
 game). Games inside `.zip` files are unpacked by the frontend. The system folder holds the BIOS
-files: `5200.rom` and `lynxboot.img` (both needed; Lynx `.bll` programs run without it).
+files: `5200.rom` and `lynxboot.img` (both needed; Lynx `.bll` programs run without it), and the
+computers' `ATARIXL.ROM`, `ATARIBAS.ROM` and `ATARIOSB.ROM`.
 
 | | 2600 | 5200 | 7800 | Lynx |
 |---|---|---|---|---|
@@ -48,6 +50,12 @@ files: `5200.rom` and `lynxboot.img` (both needed; Lynx `.bll` programs run with
   - 2600 left keypad: `1 2 3 / Q W E / A S D / Z X C`.
   - 2600 right keypad: `8 9 0 / I O P / K L ; / , . /`.
   - 5200 keypad: `1`-`0`, with `-` for `*` and `=` for `#`. F4 is Start and F3 is Pause.
+- **400/800/XL/XE:** the RetroPads are joysticks 1-4 (B or A to fire). Start, Select and X are
+  the console's Start, Select and Option keys (F4, F3, F2 on the keyboard), L2 or F5 is Reset, F7
+  Break, Y the space bar and R Return; the host keyboard is the Atari's (arrows are control with
+  `- = + *`, F1 Help, \` the inverse key). The system folder needs `ATARIXL.ROM` (or `ATARIOSB.ROM`
+  for the 800) and, for BASIC, `ATARIBAS.ROM`. Games in a folder named `atari800` or `atarixe` go
+  to the computers.
 - **Options:** the region, the 2600 controllers (auto by the game) and the 5200 16K chip layout.
   RetroArch's port device menu can also plug a 2600 joystick, paddles, keypad, driving controller
   or Genesis pad into either jack while a game runs.

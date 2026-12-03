@@ -36,6 +36,15 @@ const struct AtrCore* atrCoreFor(const uint8_t* data, size_t size, const char* n
 	if (hasExtension(name, "a52")) {
 		return &a52Core;
 	}
+	// The 8-bit computers: disk images, CAR cartridges
+	if ((size >= 16 && data[0] == 0x96 && data[1] == 0x02) || (size >= 16 && !memcmp(data, "AT8X", 4))
+		|| (size >= 16 && !memcmp(data, "CART", 4))) {
+		return &a8Core;
+	}
+	if (hasExtension(name, "atr") || hasExtension(name, "atx") || hasExtension(name, "xfd") || hasExtension(name, "car")
+		|| hasExtension(name, "xex")) {
+		return &a8Core;
+	}
 	// A bare 7800 image ends with its cartridge signature: $FFF9's low nibble 3 or 7, its high one where
 	// the ROM starts. No 2600 image in No-Intro's set has that at that size.
 	// An Activision board (Double Dragon, Rampage) has its last bank 8K before the end.

@@ -31,6 +31,9 @@ struct Pokey {
 	uint8_t serin;
 	// Cycles until the serial output register empties, 0 when idle
 	uint16_t serial;
+	// Time a byte out at the baud rate channels 3 and 4 set (the computers' serial bus); otherwise
+	// a short fixed time, which is what 5200 and 7800 games use the interrupt for
+	bool serialBaud;
 	// The mixed output, 0 to 60
 	int level;
 };
@@ -43,6 +46,8 @@ void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value);
 // A key going down (with its code) or up; a key press raises the keyboard interrupt
 void pokeyKey(struct Pokey* p, bool down, uint8_t code);
 void pokeyBreak(struct Pokey* p);
+// A byte arriving on the serial input: SERIN holds it and the input interrupt is raised
+void pokeySerialIn(struct Pokey* p, uint8_t byte);
 static inline bool pokeyIrq(const struct Pokey* p) {
 	return (uint8_t) ~p->irqst & p->irqen;
 }

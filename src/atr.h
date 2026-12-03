@@ -11,7 +11,7 @@
 // What every console here gives its frontend (the libretro core, the headless runner, the tests):
 // a game goes in, and each run() makes one frame of picture and sound from the controllers' state.
 
-enum AtrSystem { ATR_2600, ATR_5200, ATR_7800, ATR_LYNX, ATR_SYSTEMS };
+enum AtrSystem { ATR_2600, ATR_5200, ATR_7800, ATR_LYNX, ATR_800, ATR_SYSTEMS };
 
 enum AtrRegion { ATR_REGION_AUTO, ATR_REGION_NTSC, ATR_REGION_PAL, ATR_REGION_SECAM };
 
@@ -23,6 +23,9 @@ struct AtrGame {
 	// The console's BIOS or boot ROM, or NULL to run without (each console says what it does then)
 	const uint8_t* bios;
 	size_t biosSize;
+	// A second ROM some consoles take: the 8-bit computers' BASIC
+	const uint8_t* bios2;
+	size_t bios2Size;
 	enum AtrRegion region;
 	// An option's value by name, or NULL for its default. May itself be NULL.
 	const char* (*option)(const char* key);
@@ -41,6 +44,8 @@ struct AtrInput {
 	struct AtrPort port[4];
 	// The console's own switches (reset, select, pause, difficulty, ...)
 	uint32_t console;
+	// A computer's keyboard: the key that is down, in the console's own code (0 for none)
+	uint16_t key;
 };
 
 struct AtrVideo {
@@ -89,7 +94,7 @@ struct AtrCore {
 	void (*plug)(void* console, int port, int device);
 };
 
-extern const struct AtrCore a26Core, a52Core, a78Core, lynxCore;
+extern const struct AtrCore a26Core, a52Core, a78Core, lynxCore, a8Core;
 
 // The console for a file, by its extension and then by what is in it; NULL if none takes it
 const struct AtrCore* atrCoreFor(const uint8_t* data, size_t size, const char* name);

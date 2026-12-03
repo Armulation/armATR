@@ -31,6 +31,8 @@ static uint8_t* gameData;
 static size_t gameSize;
 static uint8_t* bios;
 static size_t biosSize;
+static uint8_t* bios2;
+static size_t bios2Size;
 static char gameName[512];
 static double lastFps;
 static int lastWidth, lastHeight;
@@ -58,6 +60,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, NULL, { { "auto", "Auto" }, { "joystick", "Joystick" }, { "paddles", "Paddles" }, { "keypad", "Keypad" }, { "driving", "Driving controller" }, { "genesis", "Genesis pad" }, { NULL, NULL } }, "auto" },
 	{ "armatr_paddle", "2600 paddles", NULL, "Turning: the stick, D-pad and mouse turn the paddle while held or moved. Position: the stick's position is the knob's, end to end.",
 		NULL, NULL, { { "relative", "Turning" }, { "absolute", "Position" }, { NULL, NULL } }, "relative" },
+	{ "armatr_a8_machine", "Atari 8-bit computer (restart)", NULL, "The 800XL suits most games; the 130XE adds 64K of banked RAM; the 800 (OS-B) is for the few older games the XL's OS breaks. Needs ATARIXL.ROM, or ATARIOSB.ROM for the 800, in the system folder.",
+		NULL, NULL, { { "xl", "800XL (64K)" }, { "xe", "130XE (128K)" }, { "800", "800 (48K, OS-B)" }, { NULL, NULL } }, "xl" },
+	{ "armatr_a8_basic", "Atari 8-bit BASIC (restart)", NULL, "Auto turns BASIC on for a disk with DOS on it (its programs are mostly in BASIC) and off for a boot disk or a cartridge. Needs ATARIBAS.ROM.",
+		NULL, NULL, { { "auto", "Auto" }, { "on", "On" }, { "off", "Off" }, { NULL, NULL } }, "auto" },
 	{ "armatr_a52_chips", "5200 16K cartridge (restart)", NULL, "A 16K 5200 game is one chip or two 8K chips. Auto tells by its code.",
 		NULL, NULL, { { "auto", "Auto" }, { "1", "One 16K chip" }, { "2", "Two 8K chips" }, { NULL, NULL } }, "auto" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
@@ -129,7 +135,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
 	info->library_name = "armATR";
 	info->library_version = ARMATR_VERSION;
-	info->valid_extensions = "a26|bin|a52|a78|lnx|lyx|o|bll";
+	info->valid_extensions = "a26|bin|a52|a78|lnx|lyx|o|bll|atr|atx|xfd|car|rom";
 	info->need_fullpath = false;
 	info->block_extract = false;
 }
@@ -229,6 +235,11 @@ static const struct AtrCore* coreFor(const char* path, const uint8_t* data, size
 		*slash = 0;
 	}
 	const struct AtrCore* found = atrCoreFor(data, size, name);
+	// The 8-bit computers' bare cartridges are .bin and .rom too
+	if (found != &a8Core && (pathHas(folder, "atari800") || pathHas(folder, "atarixe") || pathHas(folder, "xegs")
+		|| pathHas(folder, "atari 8") || pathHas(folder, "a800"))) {
+		return &a8Core;
+	}
 	if (found == &a26Core || !found) {
 		if (pathHas(folder, "7800")) {
 			return &a78Core;
@@ -275,6 +286,8 @@ static void loadBios(enum AtrRegion region) {
 		names[0] = "5200.rom";
 	} else if (core->system == ATR_LYNX && !optionIs(environ_cb, "armatr_bios", "disabled")) {
 		names[0] = "lynxboot.img";
+	} else if (core->system == ATR_800) {
+		names[0] = optionIs(environ_cb, "armatr_a8_machine", "800") ? "ATARIOSB.ROM" : "ATARIXL.ROM";
 	}
 	const char* dir = NULL;
 	if (!names[0] || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) {
@@ -287,6 +300,14 @@ static void loadBios(enum AtrRegion region) {
 	}
 	if (!bios && core->system == ATR_5200) {
 		message("armATR: 5200.rom isn't in the system folder; games may not start");
+	}
+	free(bios2);
+	bios2 = NULL;
+	bios2Size = 0;
+	if (core->system == ATR_800) {
+		char path[1024];
+		snprintf(path, sizeof(path), "%s/%s", dir, "ATARIBAS.ROM");
+		bios2 = readFile(path, &bios2Size);
 	}
 }
 
@@ -439,7 +460,12 @@ static void describeInput(void) {
 		PAD(0), D(0, A, "A"), D(0, B, "B"), D(0, L, "Option 1"), D(0, R, "Option 2"), D(0, START, "Pause"),
 		{ 0, 0, 0, 0, NULL },
 	};
-	const struct retro_input_descriptor* list[] = { a26, a52, a78, lynx };
+	static const struct retro_input_descriptor a8[] = {
+		PAD(0), D(0, B, "Fire"), D(0, A, "Fire"), D(0, START, "Start"), D(0, SELECT, "Select"), D(0, X, "Option"),
+		D(0, Y, "Space"), D(0, R, "Return"), D(0, L2, "Reset"),
+		PAD(1), D(1, B, "Fire"), PAD(2), D(2, B, "Fire"), PAD(3), D(3, B, "Fire"), { 0, 0, 0, 0, NULL },
+	};
+	const struct retro_input_descriptor* list[] = { a26, a52, a78, lynx, a8 };
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) list[core->system]);
 #undef D
 #undef PAD
@@ -468,7 +494,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	enum AtrRegion region = !r || !strcmp(r, "auto") ? ATR_REGION_AUTO : !strcmp(r, "pal") ? ATR_REGION_PAL
 		: !strcmp(r, "secam") ? ATR_REGION_SECAM : ATR_REGION_NTSC;
 	loadBios(region);
-	struct AtrGame g = { .data = gameData, .size = gameSize, .name = gameName, .bios = bios, .biosSize = biosSize,
+	struct AtrGame g = { .data = gameData, .size = gameSize, .name = gameName, .bios = bios, .biosSize = biosSize, .bios2 = bios2, .bios2Size = bios2Size,
 		.region = region, .option = coreOption };
 	char error[256] = "";
 	console = core->create(&g, error, sizeof(error));
@@ -509,6 +535,8 @@ void retro_unload_game(void) {
 	gameData = NULL;
 	free(bios);
 	bios = NULL;
+	free(bios2);
+	bios2 = NULL;
 }
 
 unsigned retro_get_region(void) {
@@ -566,6 +594,8 @@ enum {
 	A52_KEY = 1 << 8, A52_START = 1 << 20, A52_PAUSE = 1 << 21, A52_RESET = 1 << 22,
 	A78_RESET = 1, A78_SELECT = 2, A78_PAUSE = 4, A78_LEFT_A = 8, A78_RIGHT_A = 16,
 	LYNX_OPTION_1 = 64, LYNX_OPTION_2 = 128, LYNX_PAUSE = 256,
+	A8C_START = 1, A8C_SELECT = 2, A8C_OPTION = 4, A8C_RESET = 8, A8C_BREAK = 16,
+	A8C_KEY_DOWN = 0x100, A8C_KEY_SHIFT = 0x40, A8C_KEY_CONTROL = 0x80,
 };
 
 static void read2600(struct AtrInput* in) {
@@ -661,6 +691,60 @@ static void read7800(struct AtrInput* in) {
 		| (button(0, RETRO_DEVICE_ID_JOYPAD_SELECT) ? A78_SELECT : 0) | (button(0, RETRO_DEVICE_ID_JOYPAD_X) ? A78_PAUSE : 0);
 }
 
+// The Atari's keyboard codes (POKEY's KBCODE, before shift and control) for the host's keys
+static const struct {
+	unsigned key;
+	uint8_t code;
+} atariKeys[] = {
+	{ RETROK_a, 0x3F }, { RETROK_b, 0x15 }, { RETROK_c, 0x12 }, { RETROK_d, 0x3A }, { RETROK_e, 0x2A },
+	{ RETROK_f, 0x38 }, { RETROK_g, 0x3D }, { RETROK_h, 0x39 }, { RETROK_i, 0x0D }, { RETROK_j, 0x01 },
+	{ RETROK_k, 0x05 }, { RETROK_l, 0x00 }, { RETROK_m, 0x25 }, { RETROK_n, 0x23 }, { RETROK_o, 0x08 },
+	{ RETROK_p, 0x0A }, { RETROK_q, 0x2F }, { RETROK_r, 0x28 }, { RETROK_s, 0x3E }, { RETROK_t, 0x2D },
+	{ RETROK_u, 0x0B }, { RETROK_v, 0x10 }, { RETROK_w, 0x2E }, { RETROK_x, 0x16 }, { RETROK_y, 0x2B },
+	{ RETROK_z, 0x17 }, { RETROK_1, 0x1F }, { RETROK_2, 0x1E }, { RETROK_3, 0x1A }, { RETROK_4, 0x18 },
+	{ RETROK_5, 0x1D }, { RETROK_6, 0x1B }, { RETROK_7, 0x33 }, { RETROK_8, 0x35 }, { RETROK_9, 0x30 },
+	{ RETROK_0, 0x32 }, { RETROK_RETURN, 0x0C }, { RETROK_SPACE, 0x21 }, { RETROK_BACKSPACE, 0x34 },
+	{ RETROK_ESCAPE, 0x1C }, { RETROK_TAB, 0x2C }, { RETROK_MINUS, 0x0E }, { RETROK_EQUALS, 0x0F },
+	{ RETROK_SEMICOLON, 0x02 }, { RETROK_COMMA, 0x20 }, { RETROK_PERIOD, 0x22 }, { RETROK_SLASH, 0x26 },
+	{ RETROK_LEFTBRACKET, 0x36 }, { RETROK_RIGHTBRACKET, 0x37 }, { RETROK_QUOTE, 0x06 }, { RETROK_BACKSLASH, 0x07 },
+	{ RETROK_CAPSLOCK, 0x3C }, { RETROK_BACKQUOTE, 0x27 }, { RETROK_F1, 0x11 },
+	// The arrow keys are control with - = + *
+	{ RETROK_UP, 0x8E }, { RETROK_DOWN, 0x8F }, { RETROK_LEFT, 0x86 }, { RETROK_RIGHT, 0x87 },
+};
+
+// The 8-bit computers: four joysticks on the RetroPads, the console keys (Start, Select, Option on
+// the pad and on F4, F3, F2; Reset on F5 and L2; Break on F7) and the keyboard
+static void read800(struct AtrInput* in) {
+	for (unsigned port = 0; port < 4; port++) {
+		in->port[port].buttons = stick(port, UP, DOWN, LEFT, RIGHT)
+			| (button(port, RETRO_DEVICE_ID_JOYPAD_B) || button(port, RETRO_DEVICE_ID_JOYPAD_A) ? FIRE : 0);
+		in->port[port].x = axis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+	}
+	in->console = (button(0, RETRO_DEVICE_ID_JOYPAD_START) || key(RETROK_F4) ? A8C_START : 0)
+		| (button(0, RETRO_DEVICE_ID_JOYPAD_SELECT) || key(RETROK_F3) ? A8C_SELECT : 0)
+		| (button(0, RETRO_DEVICE_ID_JOYPAD_X) || key(RETROK_F2) ? A8C_OPTION : 0)
+		| (button(0, RETRO_DEVICE_ID_JOYPAD_L2) || key(RETROK_F5) ? A8C_RESET : 0)
+		| (key(RETROK_F7) || key(RETROK_PAUSE) ? A8C_BREAK : 0);
+	uint16_t code = 0;
+	for (size_t i = 0; i < sizeof(atariKeys) / sizeof(atariKeys[0]) && !code; i++) {
+		if (key(atariKeys[i].key)) {
+			code = A8C_KEY_DOWN | atariKeys[i].code;
+		}
+	}
+	// The pad's Y is the space bar and R Return, for games that ask for them
+	if (!code && button(0, RETRO_DEVICE_ID_JOYPAD_Y)) {
+		code = A8C_KEY_DOWN | 0x21;
+	}
+	if (!code && button(0, RETRO_DEVICE_ID_JOYPAD_R)) {
+		code = A8C_KEY_DOWN | 0x0C;
+	}
+	if (code) {
+		code |= key(RETROK_LSHIFT) || key(RETROK_RSHIFT) ? A8C_KEY_SHIFT : 0;
+		code |= key(RETROK_LCTRL) || key(RETROK_RCTRL) ? A8C_KEY_CONTROL : 0;
+	}
+	in->key = code;
+}
+
 static void readLynx(struct AtrInput* in) {
 	in->port[0].buttons = stick(0, UP, DOWN, LEFT, RIGHT) | (button(0, RETRO_DEVICE_ID_JOYPAD_A) ? FIRE : 0)
 		| (button(0, RETRO_DEVICE_ID_JOYPAD_B) ? FIRE_B : 0) | (button(0, RETRO_DEVICE_ID_JOYPAD_L) ? LYNX_OPTION_1 : 0)
@@ -681,6 +765,7 @@ void retro_run(void) {
 	switch (core->system) {
 	case ATR_2600: read2600(&in); break;
 	case ATR_5200: read5200(&in); break;
+	case ATR_800: read800(&in); break;
 	case ATR_7800: read7800(&in); break;
 	default: readLynx(&in); break;
 	}

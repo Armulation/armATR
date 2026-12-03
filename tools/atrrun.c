@@ -9,16 +9,17 @@
 
 // atrrun [options] <game> [frames]: runs a game headless and prints a hash of its last frame and
 // of all its sound. The checks and the test suites are built on it.
-//   --system 2600|5200|7800|lynx   instead of telling by the file
+//   --system 2600|5200|7800|lynx|800   instead of telling by the file
 //   --bios <file>                  the console's BIOS or boot ROM
+//   --bios2 <file>                 a second ROM (the 8-bit computers' BASIC)
 //   --region ntsc|pal|secam
 //   --ppm <file>                   the last frame as a picture
 //   --ppm-every <n> <prefix>       every nth frame as <prefix>NNNNN.ppm
 //   --ppm-range <a> <b> <prefix>   every frame from the ath to the bth
 //   --wav <file>                   the sound
 //   --hash-every <n>               a line with the frame's hash every n frames
-//   --input <file>                 lines of "frame port buttons x y" or "frame console bits" (hex
-//                                  bits), each holding from that frame on
+//   --input <file>                 lines of "frame port buttons x y", "frame console bits" or
+//                                  "frame key code" (hex), each holding from that frame on
 //   --dump <file>                  the console's RAM after the last frame
 //   --state-check                  saves and reloads a state every frame; the hashes must not change
 //   --option key=value             a core option (may repeat)
@@ -96,6 +97,7 @@ struct Event {
 int main(int argc, char** argv) {
 	const char* path = NULL;
 	const char* biosPath = NULL;
+	const char* bios2Path = NULL;
 	const char* ppm = NULL;
 	const char* ppmPrefix = NULL;
 	const char* wav = NULL;
@@ -111,6 +113,8 @@ int main(int argc, char** argv) {
 			systemName = argv[++i];
 		} else if (!strcmp(a, "--bios") && i + 1 < argc) {
 			biosPath = argv[++i];
+		} else if (!strcmp(a, "--bios2") && i + 1 < argc) {
+			bios2Path = argv[++i];
 		} else if (!strcmp(a, "--region") && i + 1 < argc) {
 			const char* r = argv[++i];
 			region = !strcmp(r, "pal") ? ATR_REGION_PAL : !strcmp(r, "secam") ? ATR_REGION_SECAM : ATR_REGION_NTSC;
@@ -159,6 +163,8 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 	uint8_t* bios = biosPath ? readFile(biosPath, &biosSize) : NULL;
+	size_t bios2Size = 0;
+	uint8_t* bios2 = bios2Path ? readFile(bios2Path, &bios2Size) : NULL;
 	if (biosPath && !bios) {
 		fprintf(stderr, "%s: can't read\n", biosPath);
 		return 2;
@@ -167,13 +173,14 @@ int main(int argc, char** argv) {
 	const struct AtrCore* core = atrCoreFor(data, size, name);
 	if (systemName) {
 		core = !strcmp(systemName, "2600") ? &a26Core : !strcmp(systemName, "5200") ? &a52Core
-			: !strcmp(systemName, "7800") ? &a78Core : !strcmp(systemName, "lynx") ? &lynxCore : NULL;
+			: !strcmp(systemName, "7800") ? &a78Core : !strcmp(systemName, "lynx") ? &lynxCore
+			: !strcmp(systemName, "800") ? &a8Core : NULL;
 	}
 	if (!core) {
 		fprintf(stderr, "%s: no console takes this file (--system names one)\n", path);
 		return 2;
 	}
-	struct AtrGame game = { .data = data, .size = size, .name = name, .bios = bios, .biosSize = biosSize,
+	struct AtrGame game = { .data = data, .size = size, .name = name, .bios = bios, .biosSize = biosSize, .bios2 = bios2, .bios2Size = bios2Size,
 		.region = region, .option = option };
 	char error[256] = "";
 	void* console = core->create(&game, error, sizeof(error));
@@ -195,7 +202,7 @@ int main(int argc, char** argv) {
 			if (n < 3 || line[0] == '#') {
 				continue;
 			}
-			e.port = !strcmp(who, "console") ? -1 : atoi(who);
+			e.port = !strcmp(who, "console") ? -1 : !strcmp(who, "key") ? -2 : atoi(who);
 			e.buttons = bits;
 			events = realloc(events, (eventCount + 1) * sizeof(*events));
 			events[eventCount++] = e;
@@ -224,7 +231,9 @@ int main(int argc, char** argv) {
 			if (events[i].frame != frame) {
 				continue;
 			}
-			if (events[i].port < 0) {
+			if (events[i].port == -2) {
+				input.key = (uint16_t) events[i].buttons;
+			} else if (events[i].port < 0) {
 				input.console = events[i].buttons;
 			} else if (events[i].port < 4) {
 				input.port[events[i].port].buttons = events[i].buttons;

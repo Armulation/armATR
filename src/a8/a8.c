@@ -1,71 +1,19 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-#include "atr.h"
-#include "common/blip.h"
-#include "common/pokey.h"
-#include "cpu/m6502.h"
+#include "a8.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-// The Atari 5200: Sally, ANTIC, GTIA and POKEY, 16K of RAM, a 2K BIOS and up to 32K of cartridge.
-// ANTIC walks a display list a scan line at a time, stealing the CPU's cycles for what it fetches;
-// GTIA adds the players and missiles, sorts out priority and records collisions. A scan line is
-// 114 machine cycles, and is drawn whole at the cycle WSYNC releases the CPU, so a display list
-// interrupt's writes land on the line they would.
+// The Atari 5200 and the 400/800/XL/XE computers (a8.h). ANTIC walks a display list a scan line at
+// a time, stealing the CPU's cycles for what it fetches; GTIA adds the players and missiles, sorts
+// out priority and records collisions. A scan line is 114 machine cycles, and is drawn whole at the
+// cycle WSYNC releases the CPU, so a display list interrupt's writes land on the line they would.
 
-// AtrPort.buttons: the stick as a D-pad (or x and y for the real thing), the two fire buttons, the
-// keypad's twelve keys from A52_KEY (1 2 3 4 5 6 7 8 9 * 0 #), then Start, Pause and Reset
-enum {
-	A52_UP = 1, A52_DOWN = 2, A52_LEFT = 4, A52_RIGHT = 8, A52_FIRE = 16, A52_FIRE_TOP = 32, A52_KEY = 1 << 8,
-	A52_START = 1 << 20, A52_PAUSE = 1 << 21, A52_RESET = 1 << 22
-};
-
-enum { LINE_CYCLES = 114, LINES = 262, FIRST_LINE = 8, HEIGHT = 240, WIDTH = 384, LEFT_CLOCK = 32 };
-
-struct Antic {
-	uint8_t dmactl, chactl, chbase, pmbase, hscrol, vscrol, nmien, nmist;
-	uint16_t dlist, scan;
-	// The row being shown: its instruction, the scan line within it and its last, and its bytes
-	uint8_t instruction, rowLine, rowLast;
-	bool rowDli, vscrolling, waitVblank;
-	uint8_t row[48];
-	uint8_t rowBytes;
-	int line;
-};
-
-struct Gtia {
-	uint8_t hposp[4], hposm[4], sizep[4], sizem, grafp[4], grafm, color[9], prior, vdelay, gractl, consol;
-	// Collisions: missiles and players against the playfields and against players
-	uint8_t mpf[4], ppf[4], mpl[4], ppl[4];
-};
-
-struct A52 {
-	struct M6502 cpu;
-	struct Antic antic;
-	struct Gtia gtia;
-	struct Pokey pokey;
-	uint8_t ram[0x4000];
-	uint8_t bios[0x800];
-	// What shows at each 4K from $4000 to $BFFF, as an offset into the cartridge
-	uint32_t map[8];
-	uint8_t bus;
-	// The line: its cycle, and how many of the cycles left are ANTIC's
-	int cycle, stolen;
-	bool wsync, drawn, frameDone;
-	struct AtrInput input;
-	uint32_t colors[256];
-	uint32_t pixels[WIDTH * HEIGHT];
-	struct Blip blip;
-	int soundLevel;
-	uint8_t* rom;
-	uint32_t romSize;
-	bool bountyBob;
-	uint32_t bobBase;
-};
+enum { LINE_CYCLES = 114, WIDTH = A8_WIDTH, HEIGHT = A8_HEIGHT, FIRST_LINE = A8_FIRST_LINE, LEFT_CLOCK = 32 };
 
 // --- GTIA
 
@@ -81,7 +29,7 @@ struct Playfield {
 	uint8_t value[228];
 };
 
-static void drawLine(struct A52* a, const struct Playfield* pf) {
+static void drawLine(struct A8* a, const struct Playfield* pf) {
 	struct Gtia* g = &a->gtia;
 	int y = a->antic.line - FIRST_LINE;
 	// Where the players and missiles are, by colour clock
@@ -218,14 +166,14 @@ static void drawLine(struct A52* a, const struct Playfield* pf) {
 
 // --- ANTIC
 
-static inline uint8_t anticRead(struct A52* a, uint16_t address);
+static inline uint8_t anticRead(struct A8* a, uint16_t address);
 
 static const uint8_t modeHeight[16] = { 1, 1, 8, 10, 8, 16, 8, 16, 8, 4, 4, 2, 1, 2, 1, 1 };
 // Bytes a row takes at the normal width
 static const uint8_t modeBytes[16] = { 0, 0, 40, 40, 40, 40, 20, 20, 10, 10, 20, 20, 20, 40, 40, 40 };
 
 // Starts the next row of the display list; gives the cycles its fetches take
-static int nextRow(struct A52* a) {
+static int nextRow(struct A8* a) {
 	struct Antic* n = &a->antic;
 	int cost = 0;
 	if (n->waitVblank || !(n->dmactl & 0x20)) {
@@ -298,7 +246,7 @@ static int nextRow(struct A52* a) {
 }
 
 // Makes the playfield of the current scan line from the row's bytes
-static void playfield(struct A52* a, struct Playfield* pf) {
+static void playfield(struct A8* a, struct Playfield* pf) {
 	struct Antic* n = &a->antic;
 	memset(pf->reg, COLBK, sizeof(pf->reg));
 	memset(pf->hires, 0, sizeof(pf->hires));
@@ -437,7 +385,7 @@ static void playfield(struct A52* a, struct Playfield* pf) {
 }
 
 // Player and missile DMA: a byte for each from PMBASE's page, every line or every other
-static int spriteDma(struct A52* a) {
+static int spriteDma(struct A8* a) {
 	struct Antic* n = &a->antic;
 	struct Gtia* g = &a->gtia;
 	int cost = 0;
@@ -463,8 +411,9 @@ static int spriteDma(struct A52* a) {
 	return cost;
 }
 
-static void sound(struct A52* a) {
-	int level = a->pokey.level * 500;
+static void sound(struct A8* a) {
+	// GTIA's speaker, the computers' key click and buzzer
+	int level = a->pokey.level * 500 + (a->speaker ? 4000 : 0);
 	if (level != a->soundLevel) {
 		uint32_t at = (uint32_t) (a->antic.line * LINE_CYCLES + a->cycle);
 		blipDelta(&a->blip, 0, at, level - a->soundLevel);
@@ -473,7 +422,7 @@ static void sound(struct A52* a) {
 	}
 }
 
-static void lineStart(struct A52* a) {
+static void lineStart(struct A8* a) {
 	struct Antic* n = &a->antic;
 	a->stolen = 9;
 	a->drawn = false;
@@ -521,7 +470,7 @@ static void lineStart(struct A52* a) {
 	}
 }
 
-static void lineDraw(struct A52* a) {
+static void lineDraw(struct A8* a) {
 	if (a->drawn) {
 		return;
 	}
@@ -534,7 +483,7 @@ static void lineDraw(struct A52* a) {
 }
 
 // One CPU cycle. ANTIC's stolen cycles are taken as a block at the start of the line.
-static inline void cycle(struct A52* a) {
+static inline void cycle(struct A8* a) {
 	if (a->wsync) {
 		// WSYNC stops the CPU until cycle 104 of the line
 		a->wsync = false;
@@ -544,8 +493,9 @@ static inline void cycle(struct A52* a) {
 			if (a->cycle >= LINE_CYCLES) {
 				lineDraw(a);
 				a->cycle = 0;
-				if (++a->antic.line >= LINES) {
+				if (++a->antic.line >= a->lines) {
 					a->antic.line = 0;
+					a->frameStart += (uint64_t) a->lines * LINE_CYCLES;
 					a->frameDone = true;
 				}
 				lineStart(a);
@@ -574,17 +524,21 @@ static inline void cycle(struct A52* a) {
 	if (a->cycle >= LINE_CYCLES) {
 		lineDraw(a);
 		a->cycle = 0;
-		if (++a->antic.line >= LINES) {
+		if (++a->antic.line >= a->lines) {
 			a->antic.line = 0;
+			a->frameStart += (uint64_t) a->lines * LINE_CYCLES;
 			a->frameDone = true;
 		}
 		lineStart(a);
+	}
+	if (a->computer && a8Now(a) >= a->sio.nextByte) {
+		a8SioTick(a);
 	}
 }
 
 // --- The bus
 
-static uint8_t keyCode(const struct A52* a, bool* down) {
+static uint8_t keyCode(const struct A8* a, bool* down) {
 	// The keypad of the controller CONSOL selects
 	static const uint8_t codes[15] = { 0x3F, 0x3D, 0x3B, 0x37, 0x35, 0x33, 0x2F, 0x2D, 0x2B, 0x27, 0x25, 0x23, 0x39,
 		0x31, 0x29 };
@@ -599,7 +553,7 @@ static uint8_t keyCode(const struct A52* a, bool* down) {
 	return 0xFF;
 }
 
-static uint8_t gtiaRead(struct A52* a, uint16_t address) {
+static uint8_t gtiaRead(struct A8* a, uint16_t address) {
 	struct Gtia* g = &a->gtia;
 	uint8_t reg = address & 0x1F;
 	if (reg < 4) {
@@ -615,19 +569,34 @@ static uint8_t gtiaRead(struct A52* a, uint16_t address) {
 		return g->ppl[reg - 12] & 15;
 	}
 	if (reg < 20) {
+		// TRIG0-3: the fire buttons; on the XL/XE TRIG3 says a cartridge is in
+		if (a->computer && reg == 19 && a->xl) {
+			return a->cartKind != A8_CART_NONE && !a->cartOff;
+		}
+		if (a->computer && reg >= 18 && a->xl) {
+			return 1;
+		}
 		return a->input.port[reg - 16].buttons & A52_FIRE ? 0 : 1;
 	}
 	if (reg == 0x14) {
-		// NTSC
-		return 0x0F;
+		return a->pal ? 0x01 : 0x0F;
 	}
 	if (reg == 0x1F) {
+		if (a->computer) {
+			// The console keys read low while down, as does a line the computer pulls low; the
+			// speaker's bit and the rest read 0
+			uint32_t keys = a->input.console & 7;
+			if (a->holdOption) {
+				keys |= A8_OPTION;
+			}
+			return 0x07 & ~(keys | (g->consol & 7));
+		}
 		return g->consol & 15;
 	}
 	return 0x0F;
 }
 
-static void gtiaWrite(struct A52* a, uint16_t address, uint8_t value) {
+static void gtiaWrite(struct A8* a, uint16_t address, uint8_t value) {
 	struct Gtia* g = &a->gtia;
 	uint8_t reg = address & 0x1F;
 	if (reg < 4) {
@@ -654,10 +623,58 @@ static void gtiaWrite(struct A52* a, uint16_t address, uint8_t value) {
 		memset(g->mpf, 0, 16);
 	} else {
 		g->consol = value;
+		if (a->computer && a->speaker != !!(value & 8)) {
+			a->speaker = value & 8;
+			sound(a);
+		}
 	}
 }
 
-static inline uint8_t peek(struct A52* a, uint16_t address) {
+// The computers' PORTB as the banks see it: an input bit reads high
+static inline uint8_t portB(const struct A8* a) {
+	return a->pia.outB | (uint8_t) ~a->pia.ddrB;
+}
+
+// The RAM at an address: the 130XE's banks show at $4000-$7FFF when PORTB says so
+static inline uint8_t* ramAt(struct A8* a, uint16_t address, bool antic) {
+	if (a->xl && address >= 0x4000 && address < 0x8000) {
+		uint8_t b = portB(a);
+		if (!(b & (antic ? 0x20 : 0x10))) {
+			return &a->ram[0x10000 + ((b >> 2) & 3) * 0x4000 + (address - 0x4000)];
+		}
+	}
+	return &a->ram[address];
+}
+
+// What the computer's memory shows at an address outside $D000-$D7FF
+static uint8_t peekComputer(struct A8* a, uint16_t address, bool antic) {
+	uint8_t b = portB(a);
+	if (address >= 0x5000 && address < 0x5800 && a->xl && (b & 0x81) == 0x01) {
+		// The XL's self test, the OS ROM's hidden $D000-$D7FF
+		return a->os[0x1000 + (address - 0x5000)];
+	}
+	if (address >= 0x8000 && address < 0xC000) {
+		uint8_t v;
+		if (a8CartRead(a, address, &v)) {
+			return v;
+		}
+		if (address >= 0xA000 && a->basicOn && a->haveBasic && !(a->xl && (b & 2))) {
+			return a->basic[address - 0xA000];
+		}
+	}
+	if (address >= 0xC000) {
+		if (a->xl ? (b & 1) : true) {
+			// The OS ROM: 16K from $C000 on the XL/XE, 10K from $D800 on the 400/800
+			return a->xl || address >= 0xD800 ? a->os[address - 0xC000] : 0xFF;
+		}
+	}
+	return *ramAt(a, address, antic);
+}
+
+static inline uint8_t peek(struct A8* a, uint16_t address) {
+	if (a->computer) {
+		return peekComputer(a, address, false);
+	}
 	if (address < 0x4000) {
 		return a->ram[address];
 	}
@@ -671,11 +688,89 @@ static inline uint8_t peek(struct A52* a, uint16_t address) {
 	return 0xFF;
 }
 
-static inline uint8_t anticRead(struct A52* a, uint16_t address) {
+static inline uint8_t anticRead(struct A8* a, uint16_t address) {
+	if (a->computer) {
+		return address >= 0xD000 && address < 0xD800 ? 0xFF : peekComputer(a, address, true);
+	}
 	return peek(a, address);
 }
 
-static void bountyBob(struct A52* a, uint16_t address) {
+// --- The computers' PIA and keyboard
+
+static uint8_t piaRead(struct A8* a, uint16_t address) {
+	struct Pia* p = &a->pia;
+	switch (address & 3) {
+	case 0: {
+		if (!(p->pactl & 4)) {
+			return p->ddrA;
+		}
+		// Port A: joysticks 1 and 2, a line low for each direction pushed
+		uint8_t in = 0xFF;
+		for (int i = 0; i < 2; i++) {
+			uint32_t b = a->input.port[i].buttons;
+			uint8_t pins = (b & A52_UP ? 1 : 0) | (b & A52_DOWN ? 2 : 0) | (b & A52_LEFT ? 4 : 0) | (b & A52_RIGHT ? 8 : 0);
+			in &= ~(pins << (i * 4));
+		}
+		return (in & ~p->ddrA) | (p->outA & p->ddrA);
+	}
+	case 1:
+		if (!(p->pbctl & 4)) {
+			return p->ddrB;
+		}
+		if (a->xl) {
+			return portB(a);
+		}
+		{
+			// The 400/800's port B: joysticks 3 and 4
+			uint8_t in = 0xFF;
+			for (int i = 0; i < 2; i++) {
+				uint32_t b = a->input.port[i + 2].buttons;
+				uint8_t pins = (b & A52_UP ? 1 : 0) | (b & A52_DOWN ? 2 : 0) | (b & A52_LEFT ? 4 : 0) | (b & A52_RIGHT ? 8 : 0);
+				in &= ~(pins << (i * 4));
+			}
+			return (in & ~p->ddrB) | (p->outB & p->ddrB);
+		}
+	case 2:
+		return p->pactl & 0x3F;
+	default:
+		return p->pbctl & 0x3F;
+	}
+}
+
+static void piaWrite(struct A8* a, uint16_t address, uint8_t value) {
+	struct Pia* p = &a->pia;
+	switch (address & 3) {
+	case 0:
+		if (p->pactl & 4) {
+			p->outA = value;
+		} else {
+			p->ddrA = value;
+		}
+		break;
+	case 1:
+		if (p->pbctl & 4) {
+			p->outB = value;
+		} else {
+			p->ddrB = value;
+		}
+		break;
+	case 2:
+		p->pactl = value;
+		break;
+	default: {
+		// CB2 as an output (bits 5 and 4 set) is the serial bus's command line, asserted low
+		bool before = (p->pbctl & 0x38) == 0x30;
+		p->pbctl = value;
+		bool after = (p->pbctl & 0x38) == 0x30;
+		if (before != after) {
+			a8SioCommandLine(a, after);
+		}
+		break;
+	}
+	}
+}
+
+static void bountyBob(struct A8* a, uint16_t address) {
 	// Two banked 4K windows, each with its four hotspots
 	if ((address & 0xE000) == 0x4000 && (address & 0xFFF) >= 0xFF6 && (address & 0xFFF) <= 0xFF9) {
 		int window = address >> 12 & 1;
@@ -683,10 +778,45 @@ static void bountyBob(struct A52* a, uint16_t address) {
 	}
 }
 
-static inline uint8_t busRead(struct A52* a, uint16_t address) {
+static uint8_t anticRegRead(struct A8* a, uint16_t address) {
+	struct Antic* n = &a->antic;
+	switch (address & 15) {
+	case 11:
+		return n->line >> 1;
+	case 15:
+		return n->nmist | 0x1F;
+	default:
+		return 0xFF;
+	}
+}
+
+static uint8_t computerRead(struct A8* a, uint16_t address) {
+	if (address < 0xD000 || address >= 0xD800) {
+		return peekComputer(a, address, false);
+	}
+	switch (address >> 8) {
+	case 0xD0:
+		return gtiaRead(a, address);
+	case 0xD2:
+		return pokeyRead(&a->pokey, address);
+	case 0xD3:
+		return piaRead(a, address);
+	case 0xD4:
+		return anticRegRead(a, address);
+	case 0xD5:
+		// A cartridge's control area: written to, not read
+		return 0xFF;
+	default:
+		return 0xFF;
+	}
+}
+
+static inline uint8_t busRead(struct A8* a, uint16_t address) {
 	cycle(a);
 	uint8_t value;
-	if (address < 0xC000 || address >= 0xF800) {
+	if (a->computer) {
+		value = computerRead(a, address);
+	} else if (address < 0xC000 || address >= 0xF800) {
 		if (a->bountyBob) {
 			bountyBob(a, address);
 		}
@@ -720,9 +850,60 @@ static inline uint8_t busRead(struct A52* a, uint16_t address) {
 	return value;
 }
 
-static inline void busWrite(struct A52* a, uint16_t address, uint8_t value) {
+static void anticWrite(struct A8* a, uint16_t address, uint8_t value);
+
+static void computerWrite(struct A8* a, uint16_t address, uint8_t value) {
+	if (address < 0xD000 || address >= 0xD800) {
+		// RAM where no ROM or cartridge shows over it
+		uint8_t b = portB(a);
+		if (address >= 0xC000 && (!a->xl || (b & 1))) {
+			return;
+		}
+		if (address >= 0x5000 && address < 0x5800 && a->xl && (b & 0x81) == 0x01) {
+			return;
+		}
+		if (address >= 0x8000 && address < 0xC000) {
+			uint8_t v;
+			if (a8CartRead(a, address, &v)) {
+				return;
+			}
+			if (address >= 0xA000 && a->basicOn && a->haveBasic && !(a->xl && (b & 2))) {
+				return;
+			}
+		}
+		*ramAt(a, address, false) = value;
+		return;
+	}
+	switch (address >> 8) {
+	case 0xD0:
+		gtiaWrite(a, address, value);
+		break;
+	case 0xD2:
+		pokeyWrite(&a->pokey, address, value);
+		if ((address & 15) == 13) {
+			a8SioSend(a, value);
+		}
+		sound(a);
+		break;
+	case 0xD3:
+		piaWrite(a, address, value);
+		break;
+	case 0xD4:
+		anticWrite(a, address, value);
+		break;
+	case 0xD5:
+		a8CartControl(a, address, value);
+		break;
+	}
+}
+
+static inline void busWrite(struct A8* a, uint16_t address, uint8_t value) {
 	cycle(a);
 	a->bus = value;
+	if (a->computer) {
+		computerWrite(a, address, value);
+		return;
+	}
 	if (address < 0x4000) {
 		a->ram[address] = value;
 	} else if (address < 0xC000) {
@@ -732,6 +913,15 @@ static inline void busWrite(struct A52* a, uint16_t address, uint8_t value) {
 	} else if (address < 0xD000) {
 		gtiaWrite(a, address, value);
 	} else if (address >= 0xD400 && address < 0xD500) {
+		anticWrite(a, address, value);
+	} else if (address >= 0xE800 && address < 0xF000) {
+		pokeyWrite(&a->pokey, address, value);
+		sound(a);
+	}
+}
+
+static void anticWrite(struct A8* a, uint16_t address, uint8_t value) {
+	{
 		struct Antic* n = &a->antic;
 		switch (address & 15) {
 		case 0:
@@ -768,21 +958,18 @@ static inline void busWrite(struct A52* a, uint16_t address, uint8_t value) {
 			n->nmist = 0x1F;
 			break;
 		}
-	} else if (address >= 0xE800 && address < 0xF000) {
-		pokeyWrite(&a->pokey, address, value);
-		sound(a);
 	}
 }
 
-#define M6502_BUS struct A52
+#define M6502_BUS struct A8
 #define M6502_RD(m, a) busRead(m, a)
 #define M6502_WR(m, a, v) busWrite(m, a, v)
-#define M6502_NAME(x) a52Cpu##x
+#define M6502_NAME(x) a8Cpu##x
 #define M6502_CMOS 0
 #include "cpu/m6502.inc"
 
 // GTIA's colours: 16 hues around the subcarrier's phase at 16 brightnesses
-static void makeColors(struct A52* a) {
+static void makeColors(struct A8* a) {
 	const double pi = 3.14159265358979323846;
 	for (int i = 0; i < 256; i++) {
 		int hue = i >> 4, luma = i & 15;
@@ -805,7 +992,42 @@ static void makeColors(struct A52* a) {
 	}
 }
 
-static void updateInput(struct A52* a) {
+// The computers: the keyboard's key through POKEY, the paddles' pots, Break and Reset
+static void updateInputComputer(struct A8* a) {
+	uint16_t key = a->input.key;
+	pokeyKey(&a->pokey, key & A8_KEY_DOWN, (uint8_t) key);
+	a->pokey.shiftDown = (key & A8_KEY_DOWN) && (key & A8_KEY_SHIFT);
+	for (int i = 0; i < 4; i++) {
+		const struct AtrPort* p = &a->input.port[i];
+		// A paddle: 228 fully counter-clockwise, 1 fully clockwise
+		int x = 114 - p->x * 113 / 32768, y = 114 - p->y * 113 / 32768;
+		a->pokey.pot[i * 2] = (uint8_t) x;
+		a->pokey.pot[i * 2 + 1] = (uint8_t) y;
+	}
+	bool brk = a->input.console & A8_BREAK;
+	if (brk && !a->breakHeld) {
+		pokeyBreak(&a->pokey);
+	}
+	a->breakHeld = brk;
+	bool reset = a->input.console & A8_RESET;
+	if (reset && !a->resetHeld) {
+		if (a->xl) {
+			// The XL/XE's Reset key resets the CPU
+			a8CpuReset(a, &a->cpu);
+		} else {
+			// The 400/800's is an NMI the OS reads from NMIST
+			a->antic.nmist = (a->antic.nmist & 0xC0) | 0x20;
+			a->cpu.nmi = true;
+		}
+	}
+	a->resetHeld = reset;
+}
+
+static void updateInput(struct A8* a) {
+	if (a->computer) {
+		updateInputComputer(a);
+		return;
+	}
 	// Each stick's two pots: the count the scan stops at, about 6 at one end and 220 at the other
 	for (int i = 0; i < 4; i++) {
 		const struct AtrPort* p = &a->input.port[i];
@@ -834,7 +1056,7 @@ static void updateInput(struct A52* a) {
 	a->pokey.shiftDown = top;
 }
 
-static void power(struct A52* a) {
+static void power(struct A8* a) {
 	memset(&a->cpu, 0, sizeof(a->cpu));
 	memset(a->ram, 0, sizeof(a->ram));
 	memset(&a->antic, 0, sizeof(a->antic));
@@ -846,7 +1068,16 @@ static void power(struct A52* a) {
 	a->wsync = false;
 	a->cpu.s = 0xFD;
 	a->cpu.p = FLAG_I | FLAG_U;
-	a52CpuReset(a, &a->cpu);
+	memset(&a->pia, 0, sizeof(a->pia));
+	memset(&a->sio, 0, sizeof(a->sio));
+	a->sio.nextByte = UINT64_MAX;
+	a->speaker = false;
+	a->cartBank = 0;
+	a->cartOff = false;
+	// The OS checks Option early in its start: held, the XL leaves BASIC off
+	a->holdOption = a->computer && !a->basicOn ? 120 : 0;
+	a->pokey.serialBaud = a->computer;
+	a8CpuReset(a, &a->cpu);
 }
 
 // How well a 16K image fits being two 8K chips (each showing twice) or one 16K chip: the number
@@ -869,12 +1100,99 @@ static int fit(const uint8_t* rom, bool two) {
 	return found;
 }
 
+static bool nameHas(const char* name, const char* word) {
+	if (!name) {
+		return false;
+	}
+	for (const char* p = name; *p; p++) {
+		size_t i = 0;
+		while (word[i] && (p[i] | 0x20) == (word[i] | 0x20)) {
+			i++;
+		}
+		if (!word[i]) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// A computer with a cartridge or a disk in drive 1
+static void* createComputer(const struct AtrGame* game, char* error, size_t errorSize) {
+	const char* machine = game->option ? game->option("a8_machine") : NULL;
+	bool old = machine && !strcmp(machine, "800");
+	size_t osSize = old ? 0x2800 : 0x4000;
+	if (!game->bios || game->biosSize != osSize) {
+		snprintf(error, errorSize, old ? "the Atari 800 needs its OS ROM (ATARIOSB.ROM, 10240 bytes)"
+			: "the Atari XL/XE needs its OS ROM (ATARIXL.ROM, 16384 bytes)");
+		return NULL;
+	}
+	struct A8* a = calloc(1, sizeof(*a));
+	if (!a) {
+		return NULL;
+	}
+	a->computer = true;
+	a->xl = !old;
+	a->xe = machine && !strcmp(machine, "xe");
+	memcpy(a->os + (0x4000 - osSize), game->bios, osSize);
+	a->pal = game->region == ATR_REGION_PAL || (game->region == ATR_REGION_AUTO && (nameHas(game->name, "(europe")
+		|| nameHas(game->name, "(pal") || nameHas(game->name, "(germany") || nameHas(game->name, "(france")
+		|| nameHas(game->name, "(uk")));
+	a->lines = a->pal ? 312 : 262;
+	const uint8_t* data = game->data;
+	size_t size = game->size;
+	bool disk = (size >= 16 && data[0] == 0x96 && data[1] == 0x02) || (size >= 16 && !memcmp(data, "AT8X", 4))
+		|| (size % 128 == 0 && size >= 92160 && size <= 0x200000 && !(size == 0x20000 || size == 0x40000));
+	if (disk) {
+		if (!a8DiskLoad(&a->disk[0], data, size, error, errorSize)) {
+			free(a);
+			return NULL;
+		}
+	} else {
+		// A cartridge: a CAR file's header names its kind, a bare image is told by its size
+		uint32_t type = 0;
+		if (size >= 16 && !memcmp(data, "CART", 4)) {
+			type = (uint32_t) data[4] << 24 | data[5] << 16 | data[6] << 8 | data[7];
+			data += 16;
+			size -= 16;
+		}
+		a->rom = malloc(size ? size : 1);
+		memcpy(a->rom, data, size);
+		a->romSize = (uint32_t) size;
+		a->cartKind = type == 1 ? A8_CART_8K : type == 2 ? A8_CART_16K
+			: type == 12 || type == 13 || type == 14 || type == 23 || type == 24 || type == 25 ? A8_CART_XEGS
+			: type == 33 || type == 34 || type == 35 || type == 36 || type == 37 || type == 38 ? A8_CART_XEGS_SWITCH
+			: a8CartDetect(data, size);
+		if (a->cartKind == A8_CART_NONE) {
+			snprintf(error, errorSize, "not a cartridge or disk image the Atari 8-bit computers take (%zu bytes)", size);
+			free(a->rom);
+			free(a);
+			return NULL;
+		}
+	}
+	// BASIC: on for a DOS disk (its programs are mostly BASIC's), off for a boot disk or a
+	// cartridge, unless the option says
+	if (game->bios2 && game->bios2Size == 0x2000) {
+		memcpy(a->basic, game->bios2, 0x2000);
+		a->haveBasic = true;
+	}
+	const char* basic = game->option ? game->option("a8_basic") : NULL;
+	a->basicOn = a->haveBasic && (basic ? !strcmp(basic, "on") : disk && a8DiskHasDos(&a->disk[0]));
+	blipInit(&a->blip, a->pal ? 1773447.0 : 1789772.5, ATR_SAMPLE_RATE);
+	makeColors(a);
+	power(a);
+	if (getenv("ATR_DEBUG")) {
+		fprintf(stderr, "%s, %s, cartridge kind %d, disk %s, BASIC %s\n", a->xl ? (a->xe ? "130XE" : "800XL") : "800",
+			a->pal ? "PAL" : "NTSC", a->cartKind, disk ? "in drive 1" : "none", a->basicOn ? "on" : "off");
+	}
+	return a;
+}
+
 static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 	if (!game->bios || game->biosSize < 0x800) {
 		snprintf(error, errorSize, "the Atari 5200 needs its BIOS (5200.rom, 2048 bytes)");
 		return NULL;
 	}
-	struct A52* a = calloc(1, sizeof(*a));
+	struct A8* a = calloc(1, sizeof(*a));
 	if (!a) {
 		return NULL;
 	}
@@ -923,6 +1241,7 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 			a->map[i] = (uint32_t) (i * 0x1000) & mask;
 		}
 	}
+	a->lines = 262;
 	blipInit(&a->blip, 1789772.5, ATR_SAMPLE_RATE);
 	makeColors(a);
 	for (int i = 0; i < 4; i++) {
@@ -933,36 +1252,51 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 }
 
 static void destroy(void* console) {
-	struct A52* a = console;
+	struct A8* a = console;
 	if (getenv("ATR_DEBUG")) {
 		fprintf(stderr, "size %X%s\n", a->romSize, a->cpu.jammed ? ", CPU jammed" : "");
 	}
 	free(a->rom);
+	for (int i = 0; i < 4; i++) {
+		a8DiskFree(&a->disk[i]);
+	}
 	free(a);
 }
 
 static void reset(void* console, bool hard) {
-	struct A52* a = console;
+	struct A8* a = console;
 	if (hard) {
 		power(a);
 	} else {
-		a52CpuReset(a, &a->cpu);
+		a8CpuReset(a, &a->cpu);
 	}
 }
 
 static void run(void* console, const struct AtrInput* input) {
-	struct A52* a = console;
+	struct A8* a = console;
 	a->input = *input;
 	updateInput(a);
-	a->frameDone = false;
-	while (!a->frameDone) {
-		a52CpuStep(a, &a->cpu);
+	if (a->holdOption) {
+		a->holdOption--;
 	}
-	blipEnd(&a->blip, LINES * LINE_CYCLES);
+	a->frameDone = false;
+	static long trace = -1;
+	if (trace < 0) {
+		trace = getenv("ATR_TRACE") ? atol(getenv("ATR_TRACE")) : 0;
+	}
+	while (!a->frameDone) {
+		if (trace > 0) {
+			trace--;
+			fprintf(stderr, "%04X a%02X x%02X y%02X s%02X p%02X line %d c%d\n", a->cpu.pc, a->cpu.a, a->cpu.x, a->cpu.y,
+				a->cpu.s, a->cpu.p, a->antic.line, a->cycle);
+		}
+		a8CpuStep(a, &a->cpu);
+	}
+	blipEnd(&a->blip, (uint32_t) a->lines * LINE_CYCLES);
 }
 
 static void video(void* console, struct AtrVideo* v) {
-	struct A52* a = console;
+	struct A8* a = console;
 	// The middle 336 of the 384 pixels: what a television shows
 	v->pixels = a->pixels + 24;
 	v->width = 336;
@@ -972,40 +1306,44 @@ static void video(void* console, struct AtrVideo* v) {
 }
 
 static int audio(void* console, int16_t* samples, int max) {
-	struct A52* a = console;
+	struct A8* a = console;
 	return blipRead(&a->blip, samples, max);
 }
 
 static double fps(void* console) {
-	return 1789772.5 / LINE_CYCLES / LINES;
+	const struct A8* a = console;
+	return (a->pal ? 1773447.0 : 1789772.5) / LINE_CYCLES / a->lines;
 }
 
 static size_t stateSize(void* console) {
-	return sizeof(struct A52);
+	return sizeof(struct A8);
 }
 
 static bool stateSave(void* console, uint8_t* data) {
-	memcpy(data, console, sizeof(struct A52));
+	memcpy(data, console, sizeof(struct A8));
 	return true;
 }
 
 static bool stateLoad(void* console, const uint8_t* data, size_t size) {
-	struct A52* a = console;
-	if (size != sizeof(struct A52)) {
+	struct A8* a = console;
+	if (size != sizeof(struct A8)) {
 		return false;
 	}
 	uint8_t* rom = a->rom;
+	struct A8Disk disks[4];
+	memcpy(disks, a->disk, sizeof(disks));
 	memcpy(a, data, sizeof(*a));
 	a->rom = rom;
+	memcpy(a->disk, disks, sizeof(disks));
 	return true;
 }
 
 static uint8_t* memory(void* console, enum AtrMemory which, size_t* size) {
-	struct A52* a = console;
+	struct A8* a = console;
 	if (which != ATR_MEMORY_RAM) {
 		return NULL;
 	}
-	*size = sizeof(a->ram);
+	*size = a->computer ? (a->xe ? 0x20000 : 0x10000) : 0x4000;
 	return a->ram;
 }
 
@@ -1013,4 +1351,10 @@ const struct AtrCore a52Core = {
 	.system = ATR_5200, .name = "Atari 5200", .create = create, .destroy = destroy, .reset = reset, .run = run,
 	.video = video, .audio = audio, .fps = fps, .stateSize = stateSize, .stateSave = stateSave,
 	.stateLoad = stateLoad, .memory = memory,
+};
+
+const struct AtrCore a8Core = {
+	.system = ATR_800, .name = "Atari 8-bit computer", .create = createComputer, .destroy = destroy,
+	.reset = reset, .run = run, .video = video, .audio = audio, .fps = fps, .stateSize = stateSize,
+	.stateSave = stateSave, .stateLoad = stateLoad, .memory = memory,
 };
