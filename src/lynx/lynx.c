@@ -850,9 +850,9 @@ static uint8_t mikeyRead(struct Lynx* l, uint8_t at) {
 	case 0x88:
 		return 0x01;
 	case 0x8B:
-		// The pins as read: the cartridge data line and audio-in follow what was written, the
-		// rest say no power fault and no expansion
-		return (l->iodat & l->iodir) | (~l->iodir & (0x0D | (l->eepromDo ? 0x10 : 0)));
+		// The pins as read: outputs give what was written; of the inputs only AUDIN, the EEPROM's
+		// data out, is ever high (the external power pin high would mean the battery is failing)
+		return (l->iodat & l->iodir) | (~l->iodir & (l->eepromDo ? 0x10 : 0));
 	case 0x8C:
 		// The serial port: ready to send, nothing received
 		return 0xA0;
@@ -1132,6 +1132,13 @@ static void destroy(void* console) {
 	if (getenv("ATR_DEBUG")) {
 		fprintf(stderr, "cart %X page shift %d, frame %llu ticks, pc %04X%s\n", l->cartSize, l->pageShift,
 			(unsigned long long) l->frameTicks, l->cpu.pc, l->cpu.jammed ? ", CPU jammed" : "");
+	}
+	if (getenv("ATR_DEBUG")) {
+		for (int i = 0; i < 12; i++) {
+			fprintf(stderr, "t%d b%02X c%02X n%02X%s ", i, l->timer[i].backup, l->timer[i].control, l->timer[i].count,
+				l->timer[i].done ? "d" : "");
+		}
+		fprintf(stderr, "\nirqs %02X serctl %02X\n", l->irqs, l->serctl);
 	}
 	free(l->cart);
 	free(l);
