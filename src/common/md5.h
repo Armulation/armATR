@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef ARMATR_MD5_H
-#define ARMATR_MD5_H
+#ifndef MAGATR_MD5_H
+#define MAGATR_MD5_H
 
 #include <stddef.h>
 #include <stdint.h>

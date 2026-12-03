@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef ARMATR_BLIP_H
-#define ARMATR_BLIP_H
+#ifndef MAGATR_BLIP_H
+#define MAGATR_BLIP_H
 
 #include <stdbool.h>
 #include <stdint.h>

@@ -1,4 +1,4 @@
-# armATR
+# magATR
 
 An emulator for Atari's 6502 machines, built for ARM and x86 handhelds: the Atari 2600, 5200,
 7800 and Lynx, and the 400/800/XL/XE computers. It is written from the ground up, with the most accurate emulator of
@@ -21,8 +21,8 @@ was checked and how.
 
 ## The libretro core
 
-`build/armatr_libretro.so` runs all four consoles in RetroArch or any libretro frontend; copy
-`libretro/armatr_libretro.info` beside it into the frontend's info folder. The console is told by
+`build/magatr_libretro.so` runs all four consoles in RetroArch or any libretro frontend; copy
+`libretro/magatr_libretro.info` beside it into the frontend's info folder. The console is told by
 the game's folder (a name with `2600`, `5200`, `7800` or `lynx` in it), then by the file: its
 header, its extension, and for a bare `.bin` the 7800 cartridge signature (anything else is a 2600
 game). Games inside `.zip` files are unpacked by the frontend. The system folder holds the BIOS

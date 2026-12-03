@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# mka78.py <out dir> <bin>...: writes each bare 7800 image as an .a78 with the board armATR detects,
+# mka78.py <out dir> <bin>...: writes each bare 7800 image as an .a78 with the board magATR detects,
 # for emulators that need the header (A7800). An image that has one is copied as it is.
 import os, re, subprocess, sys
 out = sys.argv[1]
@@ -8,7 +8,7 @@ for path in sys.argv[2:]:
     if data[1:10] == b'ATARI7800':
         open(os.path.join(out, os.path.basename(path)[:-4] + '.a78'), 'wb').write(data)
         continue
-    r = subprocess.run([os.path.expanduser('~/armATR/build/atrrun'), '--system', '7800', path, '1'],
+    r = subprocess.run([os.path.expanduser('~/magATR/build/atrrun'), '--system', '7800', path, '1'],
                        capture_output=True, text=True, env={**os.environ, 'ATR_DEBUG': '1'})
     m = re.search(r'type ([0-9a-fA-F]+) kind (\d+).*?(NTSC|PAL)', r.stderr)
     if not m:
