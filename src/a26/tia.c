@@ -364,7 +364,7 @@ static void nextLine(struct A26* a) {
 			t->grpNew[0], t->grpOld[0], t->p[0].counter, t->grpNew[1], t->p[1].counter, t->colup[0], t->colup[1], t->colupf, t->colubk);
 	}
 #endif
-	if (t->vsync && ++t->vsyncLines == 2 && t->line >= 30) {
+	if (t->vsync && ++t->vsyncLines == 1 && t->line >= 30) {
 		frameEnd(a);
 		t->line = 0;
 		return;
@@ -653,6 +653,9 @@ void tiaWrite(struct A26* a, uint16_t address, uint8_t value) {
 	case VSYNC:
 		// A television takes VSYNC as the start of a frame once it has lasted two scan lines; a
 		// shorter pulse leaves it running on (see nextLine)
+#ifdef TIA_DEBUG
+		fprintf(stderr, "VSYNC %d at line %d h%d\n", value & 2, t->line, t->hctr);
+#endif
 		t->vsync = value & 2;
 		t->vsyncLines = 0;
 		break;

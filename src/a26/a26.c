@@ -118,7 +118,7 @@ static void makePalette(struct A26* a) {
 static void setRegion(struct A26* a, bool pal) {
 	a->pal = pal;
 	// The picture: from a few lines above where games start drawing to where they stop
-	a->firstLine = pal ? 42 : 30;
+	a->firstLine = pal ? 43 : 31;
 	a->height = pal ? 250 : 210;
 	makePalette(a);
 }
