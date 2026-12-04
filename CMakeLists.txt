@@ -9,6 +9,15 @@ endif()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
+# Arqulators, from the arqulators submodule (git submodule update --init): libretro.h, the libretro core's
+# options and files, and retrorun, which runs any libretro core headless, for the comparisons with the
+# reference emulators.
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
+	message(FATAL_ERROR "arqATR builds with the arqulators submodule: git submodule update --init")
+endif()
+set(ARQULATORS_TOOLS ON)
+add_subdirectory(arqulators)
+
 # The emulator: what the consoles share, then each console from its own folder. A console's
 # sources are every .c file in its folder, so adding a file there needs no change here.
 file(GLOB A26_SOURCES CONFIGURE_DEPENDS src/a26/*.c)
@@ -30,16 +39,8 @@ add_executable(sst tests/sst.c)
 target_include_directories(sst PRIVATE src)
 target_compile_options(sst PRIVATE -Wno-unused-function)
 
-# retrorun: any libretro core, headless, for the comparisons with the reference emulators
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../arqNES/shared/libretro/libretro.h)
-	add_executable(retrorun tools/retrorun.c)
-	target_link_libraries(retrorun dl)
-	target_compile_options(retrorun PRIVATE -Wno-unused-parameter)
-endif()
-
-# The libretro core, with the Arqulators pieces it uses (libretro.h, core options) copied into shared/
-add_library(arq_atr_libretro SHARED libretro/libretro.c shared/libretro/options.c)
-target_include_directories(arq_atr_libretro PRIVATE shared/libretro)
-target_link_libraries(arq_atr_libretro arq_atr)
+# The libretro core, with Arqulators' libretro pieces
+add_library(arq_atr_libretro SHARED libretro/libretro.c)
+target_link_libraries(arq_atr_libretro arq_atr arqulators-libretro)
 set_target_properties(arq_atr_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
-target_link_options(arq_atr_libretro PRIVATE -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/shared/libretro/link.T -Wl,--no-undefined)
+target_link_options(arq_atr_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT} -Wl,--no-undefined)

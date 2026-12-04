@@ -69,9 +69,13 @@ computers' `ATARIXL.ROM`, `ATARIBAS.ROM` and `ATARIOSB.ROM`.
 ## Building
 
 ```sh
+git submodule update --init
 cmake -S . -B build
 cmake --build build
 ```
+
+The `arqulators` submodule is Arqulators, the code the Arqulation emulators share: here `libretro.h`, the
+libretro core's options and files, and `retrorun`, which runs any libretro core headless.
 
 ## Licence
 

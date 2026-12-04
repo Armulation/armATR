@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "atr.h"
+#include "files.h"
 #include "libretro.h"
 #include "options.h"
 
@@ -254,24 +255,6 @@ static const struct AtrCore* coreFor(const char* path, const uint8_t* data, size
 	return found;
 }
 
-static uint8_t* readFile(const char* path, size_t* size) {
-	FILE* f = fopen(path, "rb");
-	if (!f) {
-		return NULL;
-	}
-	fseek(f, 0, SEEK_END);
-	long length = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	uint8_t* data = length > 0 ? malloc(length) : NULL;
-	if (data && fread(data, 1, length, f) != (size_t) length) {
-		free(data);
-		data = NULL;
-	}
-	fclose(f);
-	*size = data ? (size_t) length : 0;
-	return data;
-}
-
 static void message(const char* text) {
 	struct retro_message m = { text, 180 };
 	environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &m);
@@ -296,7 +279,7 @@ static void loadBios(enum AtrRegion region) {
 	for (int i = 0; names[i] && !bios; i++) {
 		char path[1024];
 		snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
-		bios = readFile(path, &biosSize);
+		bios = arqReadFile(path, &biosSize);
 	}
 	if (!bios && core->system == ATR_5200) {
 		message("arqATR: 5200.rom isn't in the system folder; games may not start");
@@ -307,7 +290,7 @@ static void loadBios(enum AtrRegion region) {
 	if (core->system == ATR_800) {
 		char path[1024];
 		snprintf(path, sizeof(path), "%s/%s", dir, "ATARIBAS.ROM");
-		bios2 = readFile(path, &bios2Size);
+		bios2 = arqReadFile(path, &bios2Size);
 	}
 }
 
