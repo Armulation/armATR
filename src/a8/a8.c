@@ -1196,9 +1196,12 @@ static uint8_t computerRead(struct A8* a, uint16_t address) {
 		return gtiaRead(a, address);
 	case 0xD2: {
 		uint8_t v = pokeyRead(&a->pokey, address);
-		if ((address & 15) == 15 && a->tape) {
-			// SKSTAT bit 4: the serial input line, as the tape plays it
-			v = (v & ~0x10) | (a8TapeLine(a) ? 0x10 : 0);
+		if ((address & 15) == 15) {
+			// SKSTAT bit 4: the serial input line, as a drive's reply or the tape drives it; bit 1
+			// clear while a drive's byte comes in
+			bool busy;
+			bool line = a8SioLine(a, &busy) && (!a->tape || a8TapeLine(a));
+			v = (v & ~0x12) | (line ? 0x10 : 0) | (busy ? 0 : 2);
 		}
 		return v;
 	}
@@ -1713,6 +1716,11 @@ static void* createComputer(const struct AtrGame* game, char* error, size_t erro
 		a->xex = malloc(size);
 		memcpy(a->xex, data, size);
 		a->xexSize = (uint32_t) size;
+		if (game->disk && !a8DiskLoad(&a->disk[0], game->disk, game->diskSize, error, errorSize)) {
+			free(a->xex);
+			free(a);
+			return NULL;
+		}
 	} else if (disk) {
 		if (!a8DiskLoad(&a->disk[0], data, size, error, errorSize)) {
 			free(a);

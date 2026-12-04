@@ -59,4 +59,4 @@ being stopped.
 - Frame and sound hashes of games and test ROMs pinned once they match the reference emulator
   (`tests/<console>/`), run by `tools/check.sh`.
 - `atrrun --state-check`: a state saved and loaded every frame changes nothing.
-- `tools/acid800.py`: Altirra's Acid800 tests for the 8-bit computers, read off the screen.
+- `tools/acid800.py`: Altirra's Acid800 tests for the 8-bit computers, read off the screen, with `acid800.atr` in drive 1 as the disk the tests came from (`atrrun --disk`).

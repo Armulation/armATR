@@ -12,6 +12,7 @@
 //   --system 2600|5200|7800|lynx|800   instead of telling by the file
 //   --bios <file>                  the console's BIOS or boot ROM
 //   --bios2 <file>                 a second ROM (the 8-bit computers' BASIC)
+//   --disk <file>                  a disk in the 8-bit computers' drive 1 beside a program file
 //   --region ntsc|pal|secam
 //   --ppm <file>                   the last frame as a picture
 //   --ppm-every <n> <prefix>       every nth frame as <prefix>NNNNN.ppm
@@ -98,6 +99,7 @@ int main(int argc, char** argv) {
 	const char* path = NULL;
 	const char* biosPath = NULL;
 	const char* bios2Path = NULL;
+	const char* diskPath = NULL;
 	const char* ppm = NULL;
 	const char* ppmPrefix = NULL;
 	const char* wav = NULL;
@@ -115,6 +117,8 @@ int main(int argc, char** argv) {
 			biosPath = argv[++i];
 		} else if (!strcmp(a, "--bios2") && i + 1 < argc) {
 			bios2Path = argv[++i];
+		} else if (!strcmp(a, "--disk") && i + 1 < argc) {
+			diskPath = argv[++i];
 		} else if (!strcmp(a, "--region") && i + 1 < argc) {
 			const char* r = argv[++i];
 			region = !strcmp(r, "pal") ? ATR_REGION_PAL : !strcmp(r, "secam") ? ATR_REGION_SECAM : ATR_REGION_NTSC;
@@ -165,6 +169,12 @@ int main(int argc, char** argv) {
 	uint8_t* bios = biosPath ? readFile(biosPath, &biosSize) : NULL;
 	size_t bios2Size = 0;
 	uint8_t* bios2 = bios2Path ? readFile(bios2Path, &bios2Size) : NULL;
+	size_t diskSize = 0;
+	uint8_t* disk = diskPath ? readFile(diskPath, &diskSize) : NULL;
+	if (diskPath && !disk) {
+		fprintf(stderr, "%s: can't read\n", diskPath);
+		return 2;
+	}
 	if (biosPath && !bios) {
 		fprintf(stderr, "%s: can't read\n", biosPath);
 		return 2;
@@ -181,7 +191,7 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 	struct AtrGame game = { .data = data, .size = size, .name = name, .bios = bios, .biosSize = biosSize, .bios2 = bios2, .bios2Size = bios2Size,
-		.region = region, .option = option };
+		.disk = disk, .diskSize = diskSize, .region = region, .option = option };
 	char error[256] = "";
 	void* console = core->create(&game, error, sizeof(error));
 	if (!console) {

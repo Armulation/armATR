@@ -244,6 +244,7 @@ void a8TapeMotor(struct A8* a, bool on);
 void a8TapeTick(struct A8* a);
 // The serial input line as the tape drives it (SKSTAT bit 4): true at mark
 bool a8TapeLine(const struct A8* a);
+bool a8SioLine(const struct A8* a, bool* busy);
 // A write to SKCTL resets POKEY's serial receiver: the byte arriving is lost
 void a8TapeReceiverReset(struct A8* a);
 

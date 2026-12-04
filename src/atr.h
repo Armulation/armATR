@@ -26,6 +26,10 @@ struct AtrGame {
 	// A second ROM some consoles take: the 8-bit computers' BASIC
 	const uint8_t* bios2;
 	size_t bios2Size;
+	// A disk for the 8-bit computers' drive 1 beside a program file: the disk it was loaded from,
+	// which answers once the program has started (the boot doesn't see it). May be NULL.
+	const uint8_t* disk;
+	size_t diskSize;
 	enum AtrRegion region;
 	// An option's value by name, or NULL for its default. May itself be NULL.
 	const char* (*option)(const char* key);

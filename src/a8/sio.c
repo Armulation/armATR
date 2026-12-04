@@ -253,7 +253,9 @@ static void command(struct A8* a) {
 		return;
 	}
 	struct A8Disk* d = &a->disk[f[0] - 0x31];
-	if (!d->image) {
+	// A program file's disk: DOS booted from it before the program loaded, so the OS's own boot
+	// finds no drive
+	if (!d->image || a->xexPhase == A8_XEX_WAIT) {
 		return;
 	}
 	s->drive = f[0] - 0x31;
@@ -369,6 +371,26 @@ void a8SioSend(struct A8* a, uint8_t byte) {
 	}
 	s->driveStatus = good ? 0x10 : 0x14;
 	reply(a, good ? 'C' : 'E', COMPLETE_DELAY, NULL, 0);
+}
+
+// The serial input line as the drive drives it (mark true), and whether a byte is under way on it:
+// each reply byte's start bit, eight data bits from the lowest and stop bit end where it arrives
+bool a8SioLine(const struct A8* a, bool* busy) {
+	const struct A8Sio* s = &a->sio;
+	*busy = false;
+	if (s->nextByte == UINT64_MAX || s->replySent >= s->replyCount) {
+		return true;
+	}
+	uint64_t now = a8Now(a);
+	if (now >= s->nextByte || now + BYTE_CYCLES < s->nextByte) {
+		return true;
+	}
+	*busy = true;
+	unsigned bit = (unsigned) ((now + BYTE_CYCLES - s->nextByte) * 10 / BYTE_CYCLES);
+	if (bit == 0) {
+		return false;
+	}
+	return bit >= 9 || (s->reply[s->replySent] >> (bit - 1) & 1);
 }
 
 void a8SioTick(struct A8* a) {

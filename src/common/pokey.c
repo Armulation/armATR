@@ -265,7 +265,7 @@ uint8_t pokeyRead(struct Pokey* p, uint16_t address) {
 		// With an interrupt disabled its status bit reads set, bar transmission complete
 		return p->irqst | (uint8_t) ~(p->irqen | 0x08);
 	case 15:
-		return 0xF3 | (p->keyDown ? 0 : 4) | (p->shiftDown ? 0 : 8);
+		return 0xD3 | (p->serOverrun ? 0 : 0x20) | (p->keyDown ? 0 : 4) | (p->shiftDown ? 0 : 8);
 	default:
 		return address & 8 ? 0xFF : p->potCount[address & 7];
 	}
@@ -297,7 +297,8 @@ void pokeyWrite(struct Pokey* p, uint16_t address, uint8_t value) {
 		p->resetStage = 0;
 		break;
 	case 10:
-		p->skctl |= 0;
+		// SKRES: the serial and keyboard error bits clear
+		p->serOverrun = false;
 		break;
 	case 11:
 		// POTGO: the capacitors are dumped and the scan starts
@@ -385,6 +386,9 @@ void pokeyBreak(struct Pokey* p) {
 
 void pokeySerialIn(struct Pokey* p, uint8_t byte) {
 	p->serin = byte;
+	if ((p->irqen & 0x20) && !(p->irqst & 0x20)) {
+		p->serOverrun = true;
+	}
 	if (p->irqen & 0x20) {
 		p->irqst &= ~0x20;
 	}

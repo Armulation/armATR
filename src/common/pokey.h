@@ -36,6 +36,8 @@ struct Pokey {
 	uint8_t kbcode;
 	bool keyDown, shiftDown;
 	uint8_t serin;
+	// A byte arrived while the last one's interrupt was still waiting (SKSTAT bit 5, until SKRES)
+	bool serOverrun;
 	// Cycles until the serial output register empties, 0 when idle (the consoles)
 	uint16_t serial;
 	// The computers' serial output: SEROUT, whether a byte waits there, the shift register, the
