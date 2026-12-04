@@ -68,7 +68,7 @@ def run(job):
     subprocess.run([os.environ.get('ATRRUN', os.path.join(build, 'atrrun')), '--system', console, *bios, '--input', script, '--ppm', a, game,
         frames], capture_output=True, timeout=600)
     prefix = os.path.join(tmp, f'{i}b')
-    r = subprocess.run([os.path.join(build, 'retrorun'), os.environ.get('CORE', os.path.join(build, 'armatr_libretro.so')), game, frames,
+    r = subprocess.run([os.path.join(build, 'retrorun'), os.environ.get('CORE', os.path.join(build, 'arq_atr_libretro.so')), game, frames,
         '--system', system, '--input', retro, '--ppm-range', frames, frames, prefix], capture_output=True,
         text=True, timeout=600)
     mine, theirs = body(a), body(f'{prefix}{int(frames):05d}.ppm')

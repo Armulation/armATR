@@ -444,7 +444,7 @@ Pages fetched: https://virtualdub.org/altirra, https://7800.8bitdev.org/index.ph
 - **Stella and Gearlynx:** their libretro cores, built as they come (Stella with g++-13).
 - **atari800 (5200):** libretro-atari800, `make`. `tools/compare.py` runs it through `retrorun`
   with the 5200 joystick device (`--device 0 0x201`); its picture is wider and taller than
-  armATR's, which the comparison lines up by the pictures' outlines.
+  arqATR's, which the comparison lines up by the pictures' outlines.
 - **A7800 v5.2 (7800):** MAME-based, headless through a Lua script (`tools/a7800cmp.py`), PAL
   games on its `a7800p` system. Building it with GCC 12 and Python 3.12 took:
   - `.tostring()` to `.tobytes()` and file mode `'rU'` to `'r'` in its Python build scripts;

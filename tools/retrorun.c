@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-#include "../../armNES/shared/libretro/libretro.h"
+#include "../../arqNES/shared/libretro/libretro.h"
 
 #include <dlfcn.h>
 #include <stdarg.h>

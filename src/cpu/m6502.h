@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef ARMATR_M6502_H
-#define ARMATR_M6502_H
+#ifndef ARQ_ATR_M6502_H
+#define ARQ_ATR_M6502_H
 
 #include <stdbool.h>
 #include <stdint.h>

@@ -1,6 +1,6 @@
 # Design
 
-armATR is written from the ground up. The emulators and documents in `REFERENCES.md` are what its
+arqATR is written from the ground up. The emulators and documents in `REFERENCES.md` are what its
 behaviour is checked against; none of their code is copied.
 
 ## Layout
@@ -20,11 +20,11 @@ src/a78/           Atari 7800: Sally, MARIA, TIA sound, RIOT, cartridge boards a
 src/lynx/          Atari Lynx: 65SC02, Mikey, Suzy, cartridge, EEPROM
 tools/atrrun.c     the headless runner: frame and sound hashes, pictures, scripted input
 tests/             the CPU against SingleStepTests, and each console's test ROM lists
-libretro/          the libretro core (after the consoles), then the Armulators app
+libretro/          the libretro core (after the consoles), then the Arqulators app
 ```
 
 A console is one `struct` holding the whole machine, with no globals, so save states are the
-struct itself (pointers into it written as offsets, as armNES does) and two consoles can run in
+struct itself (pointers into it written as offsets, as arqNES does) and two consoles can run in
 one process (netplay, run-ahead).
 
 ## Timing

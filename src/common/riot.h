@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef ARMATR_RIOT_H
-#define ARMATR_RIOT_H
+#ifndef ARQ_ATR_RIOT_H
+#define ARQ_ATR_RIOT_H
 
 #include <stdbool.h>
 #include <stdint.h>

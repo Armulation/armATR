@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef ARMATR_A78_H
-#define ARMATR_A78_H
+#ifndef ARQ_ATR_A78_H
+#define ARQ_ATR_A78_H
 
 #include "atr.h"
 #include "common/blip.h"
