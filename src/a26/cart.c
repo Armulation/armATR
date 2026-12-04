@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "a26.h"
-#include "common/md5.h"
+#include "md5.h"
 #include "common/thumb.h"
 
 #include <stdio.h>
@@ -754,7 +754,7 @@ bool a26CartLoad(struct A26* a, const uint8_t* rom, size_t size, const char* nam
 #include "games.inc"
 	};
 	uint8_t digest[16];
-	md5(rom, size, digest);
+	arqMd5(rom, size, digest);
 	bool superchip = false;
 	a->controller[0] = a26DetectController(rom, size, 0);
 	a->controller[1] = a26DetectController(rom, size, 1);

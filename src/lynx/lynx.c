@@ -4,6 +4,7 @@
 #include "atr.h"
 #include "common/blip.h"
 #include "cpu/m6502.h"
+#include "crc32.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1162,14 +1163,7 @@ static void* create(const struct AtrGame* game, char* error, size_t errorSize) {
 		size -= 64;
 	}
 	// What the table knows of the game overrides the header
-	uint32_t crc = 0xFFFFFFFFu;
-	for (size_t i = 0; i < size; i++) {
-		crc ^= data[i];
-		for (int bit = 0; bit < 8; bit++) {
-			crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0);
-		}
-	}
-	crc = ~crc;
+	uint32_t crc = arqCrc32(data, size);
 	static const struct {
 		uint32_t crc;
 		uint16_t bank0, bank1, flags;

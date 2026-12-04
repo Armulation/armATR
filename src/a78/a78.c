@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "a78.h"
+#include "crc32.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -298,14 +299,7 @@ static bool cartLoad(struct A78* a, const struct AtrGame* game, char* error, siz
 	if (!headered) {
 		// A bare image: a known game's board comes from the table; otherwise it is told from the
 		// size and from the addresses the code writes
-		uint32_t crc = 0xFFFFFFFFu;
-		for (size_t i = 0; i < size; i++) {
-			crc ^= data[i];
-			for (int bit = 0; bit < 8; bit++) {
-				crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0);
-			}
-		}
-		crc = ~crc;
+		uint32_t crc = arqCrc32(data, size);
 		static const struct {
 			uint32_t crc;
 			uint16_t type;

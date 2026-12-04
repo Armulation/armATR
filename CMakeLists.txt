@@ -9,9 +9,9 @@ endif()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
-# Arqulators, from the arqulators submodule (git submodule update --init): libretro.h, the libretro core's
-# options and files, and retrorun, which runs any libretro core headless, for the comparisons with the
-# reference emulators.
+# Arqulators, from the arqulators submodule (git submodule update --init): the CRC-32 and MD5, libretro.h,
+# the libretro core's options and files, and retrorun, which runs any libretro core headless, for the
+# comparisons with the reference emulators.
 if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
 	message(FATAL_ERROR "arqATR builds with the arqulators submodule: git submodule update --init")
 endif()
@@ -27,7 +27,7 @@ file(GLOB LYNX_SOURCES CONFIGURE_DEPENDS src/lynx/*.c)
 file(GLOB COMMON_SOURCES CONFIGURE_DEPENDS src/common/*.c)
 add_library(arq_atr STATIC src/atr.c ${COMMON_SOURCES} ${A26_SOURCES} ${A8_SOURCES} ${A78_SOURCES} ${LYNX_SOURCES})
 target_include_directories(arq_atr PUBLIC src)
-target_link_libraries(arq_atr PUBLIC m)
+target_link_libraries(arq_atr PUBLIC m arqulators-common)
 target_compile_options(arq_atr PRIVATE -O3)
 
 # atrrun, the headless runner the checks use
